@@ -146,6 +146,60 @@ export function SuggestionChip({
   );
 }
 
+const LANE_ANGLES: Record<string, number> = {
+  straight: 0,
+  none: 0,
+  "slight right": 35,
+  right: 80,
+  "sharp right": 130,
+  "slight left": -35,
+  left: -80,
+  "sharp left": -130,
+};
+
+/** One lane's arrow(s), like the lane pictures on highway signs. */
+function LaneArrow({ dirs, use }: { dirs: string[]; use: boolean }) {
+  const shown = dirs.length ? dirs : ["straight"];
+  return (
+    <svg className={`lane-arrow ${use ? "is-used" : ""}`} viewBox="0 0 24 28" aria-hidden="true">
+      {shown.map((dir) => {
+        if (dir === "uturn") {
+          return (
+            <g key={dir}>
+              <path d="M15 26V11a4 4 0 0 0-8 0v6" />
+              <path d="m4 14 3 4 3-4" />
+            </g>
+          );
+        }
+        const angle = LANE_ANGLES[dir] ?? 0;
+        const rad = (angle * Math.PI) / 180;
+        const ex = 12 + 10 * Math.sin(rad);
+        const ey = 13 - 10 * Math.cos(rad);
+        return (
+          <g key={dir}>
+            <path d={`M12 26V15Q12 13 ${ex.toFixed(1)} ${ey.toFixed(1)}`} />
+            <path
+              d="M-4 4 0 0 4 4"
+              transform={`translate(${ex.toFixed(1)} ${ey.toFixed(1)}) rotate(${angle})`}
+            />
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/** US-style speed limit sign. */
+export function SpeedLimitSign({ mph }: { mph: number }) {
+  return (
+    <div className="speed-limit" aria-label={`Speed limit ${mph} miles per hour`}>
+      <span>SPEED</span>
+      <span>LIMIT</span>
+      <strong>{mph}</strong>
+    </div>
+  );
+}
+
 export function TurnBanner({ step }: { step: TurnStep }) {
   return (
     <div className="turn-banner">
@@ -160,11 +214,24 @@ export function TurnBanner({ step }: { step: TurnStep }) {
           <Icon name="turn" size={38} mirrored={/\bleft\b/i.test(step.instruction)} />
         </div>
         <div className="turn-copy">
-          <span>{step.distance}</span>
+          <span>
+            {step.sign && <em className="road-sign">{step.sign}</em>}
+            {step.distance}
+          </span>
           <strong>{step.instruction}</strong>
-          <small>{step.street}</small>
+          <small>
+            {step.street}
+            {step.toward && <> · toward {step.toward}</>}
+          </small>
         </div>
       </div>
+      {step.lanes && (
+        <div className="turn-lanes" aria-label="Lane guidance">
+          {step.lanes.map((lane, index) => (
+            <LaneArrow key={index} dirs={lane.dirs} use={lane.use} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

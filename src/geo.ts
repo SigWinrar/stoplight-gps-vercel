@@ -188,11 +188,20 @@ export async function searchPlaces(
 // ---------------------------------------------------------------------------
 // Driving routes (OSRM)
 
+/** One lane at a turn: which ways it goes, and whether it's a lane to be in. */
+export type Lane = { dirs: string[]; use: boolean };
+
 export type RouteStep = {
   instruction: string;
   street: string;
   /** Meters from the start of the route to where this maneuver happens. */
   at: number;
+  /** Lanes at this maneuver, when OpenStreetMap has lane data for it. */
+  lanes?: Lane[];
+  /** Highway sign text, e.g. "Exit 28B" or "I-5 North". */
+  sign?: string;
+  /** Where the road or exit leads, from the highway signs. */
+  toward?: string;
 };
 
 export type Route = {
@@ -203,6 +212,8 @@ export type Route = {
   meters: number;
   seconds: number;
   steps: RouteStep[];
+  /** Speed limit (mph) for each piece of `line`, or null where unknown. */
+  speeds?: (number | null)[];
   /** False when the routing service couldn't be reached and this is a guess. */
   real: boolean;
 };
@@ -230,6 +241,7 @@ function describe(maneuver: { type: string; modifier?: string; exit?: number }, 
     case "on ramp":
       return "Take the ramp";
     case "off ramp":
+      // The exit number shows on the green sign next to this.
       return way.includes("left") ? "Take the exit on the left" : "Take the exit";
     case "fork":
       return way.includes("left") ? "Keep left" : "Keep right";
@@ -248,12 +260,45 @@ function describe(maneuver: { type: string; modifier?: string; exit?: number }, 
   }
 }
 
-export async function getRoute(from: LatLng, to: LatLng, signal?: AbortSignal): Promise<Route> {
+type OsrmStep = {
+  name?: string;
+  ref?: string;
+  exits?: string;
+  destinations?: string;
+  distance: number;
+  maneuver: { type: string; modifier?: string; exit?: number };
+  intersections?: { lanes?: { indications: string[]; valid: boolean }[] }[];
+};
+
+type MaxSpeed = { speed?: number; unit?: string; unknown?: boolean; none?: boolean };
+
+/** Speed limit in mph, rounded to the nearest 5 like real signs. */
+function toMph(limit: MaxSpeed): number | null {
+  if (!limit || limit.unknown || limit.none || !limit.speed) return null;
+  const mph = limit.unit === "mph" ? limit.speed : limit.speed / 1.609344;
+  return Math.round(mph / 5) * 5;
+}
+
+/** "I 5 North: La Jolla, Del Mar" -> "La Jolla, Del Mar" */
+function cleanToward(destinations?: string) {
+  if (!destinations) return undefined;
+  const afterColon = destinations.split(":").slice(1).join(":").trim();
+  return (afterColon || destinations).split(",").slice(0, 2).join(",").trim() || undefined;
+}
+
+async function fetchRoute(from: LatLng, to: LatLng, withSpeeds: boolean, signal?: AbortSignal) {
   const url =
     `https://router.project-osrm.org/route/v1/driving/` +
     `${from.lng},${from.lat};${to.lng},${to.lat}` +
-    `?overview=full&geometries=geojson&steps=true`;
-  const response = await fetch(url, { signal });
+    `?overview=full&geometries=geojson&steps=true` +
+    (withSpeeds ? "&annotations=maxspeed" : "");
+  return fetch(url, { signal });
+}
+
+export async function getRoute(from: LatLng, to: LatLng, signal?: AbortSignal): Promise<Route> {
+  // Ask for speed limits too; if the server won't give them, ask again without.
+  let response = await fetchRoute(from, to, true, signal);
+  if (!response.ok) response = await fetchRoute(from, to, false, signal);
   if (!response.ok) throw new Error(`Routing failed (${response.status})`);
   const data = await response.json();
   const best = data.routes?.[0];
@@ -266,17 +311,48 @@ export async function getRoute(from: LatLng, to: LatLng, signal?: AbortSignal): 
 
   const steps: RouteStep[] = [];
   let distanceSoFar = 0;
-  for (const step of best.legs[0].steps) {
-    const street = step.name || step.ref || "";
+  for (const step of best.legs[0].steps as OsrmStep[]) {
+    const exitNumber = step.exits?.split(";")[0];
+    const ramp = step.maneuver.type === "off ramp" || step.maneuver.type === "on ramp";
+    const toward = cleanToward(step.destinations);
+    const name = step.name || step.ref || "";
+    const lanes = step.intersections?.[0]?.lanes?.map((lane) => ({
+      dirs: lane.indications,
+      use: lane.valid,
+    }));
     steps.push({
-      instruction: describe(step.maneuver, street),
-      street: street || (step.maneuver.type === "arrive" ? "Destination" : "Unnamed road"),
+      instruction: describe(step.maneuver, name),
+      street:
+        (ramp && toward) ||
+        name ||
+        (step.maneuver.type === "arrive" ? "Destination" : "Unnamed road"),
       at: distanceSoFar,
+      lanes: lanes && lanes.length > 1 ? lanes : undefined,
+      sign: exitNumber
+        ? `EXIT ${exitNumber}`
+        : step.ref && /^(I|US|CA|SR)[- ]?\d/i.test(step.ref)
+          ? step.ref.split(";")[0].replace(/^(I|US|CA|SR)[- ]?/i, (_m, road: string) => `${road.toUpperCase()}-`)
+          : undefined,
+      toward: ramp ? undefined : toward,
     });
     distanceSoFar += step.distance;
   }
 
-  return { line, along, meters: best.distance, seconds: best.duration, steps, real: true };
+  const rawSpeeds: MaxSpeed[] | undefined = best.legs[0].annotation?.maxspeed;
+  const speeds =
+    rawSpeeds && rawSpeeds.length === line.length - 1 ? rawSpeeds.map(toMph) : undefined;
+
+  return { line, along, meters: best.distance, seconds: best.duration, steps, speeds, real: true };
+}
+
+/** The posted speed limit at `meters` along the route, if known. */
+export function speedLimitAt(route: Route, meters: number): number | null {
+  if (!route.speeds) return null;
+  const total = route.along[route.along.length - 1] || 0;
+  const d = meters * (total / (route.meters || total || 1));
+  let i = 0;
+  while (i < route.along.length - 2 && route.along[i + 1] < d) i += 1;
+  return route.speeds[i] ?? null;
 }
 
 /** A straight line, used only when the routing service can't be reached. */

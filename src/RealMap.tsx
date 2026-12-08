@@ -32,6 +32,8 @@ type Props = {
   label: string;
   /** Where the Recenter button sits. */
   recenterTop?: number;
+  /** While driving: a turn is coming up, so move the camera in closer. */
+  closeTurn?: boolean;
 };
 
 /**
@@ -85,6 +87,37 @@ function makeMarker(className: string, html: string) {
 const ROUTE_SOURCE = "sl-route";
 const ROUTE_LAYERS = ["sl-route-casing", "sl-route-line"];
 const BUILDINGS_LAYER = "sl-3d-buildings";
+const BUILDINGS_SOURCE = "sl-buildings";
+const HILLS_SOURCE = "sl-hills";
+const HILLS_LAYER = "sl-hillshade";
+
+// Free building shapes with real heights (OpenStreetMap data via OpenFreeMap).
+const BUILDINGS_TILES = "https://tiles.openfreemap.org/planet";
+// Free elevation data (AWS Open Data "Terrain Tiles"), used to shade hills.
+const ELEVATION_TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+
+const SKY = {
+  night: {
+    "sky-color": "#0a0f1c",
+    "horizon-color": "#1b2233",
+    "fog-color": "#0e121b",
+    "sky-horizon-blend": 0.6,
+    "horizon-fog-blend": 0.4,
+    "fog-ground-blend": 0.75,
+  },
+  day: {
+    "sky-color": "#7fb8f0",
+    "horizon-color": "#dcebf8",
+    "fog-color": "#eef3f8",
+    "sky-horizon-blend": 0.6,
+    "horizon-fog-blend": 0.4,
+    "fog-ground-blend": 0.75,
+  },
+};
+
+// Driving camera: farther out and more tilted on straight roads, closer before turns.
+const CRUISE = { zoom: 16.4, pitch: 62 };
+const TURN = { zoom: 17.6, pitch: 50 };
 
 export function RealMap({
   mode,
@@ -97,6 +130,7 @@ export function RealMap({
   padBottom = 40,
   label,
   recenterTop = 140,
+  closeTurn = false,
 }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
@@ -107,6 +141,7 @@ export function RealMap({
   }>({});
   const centeredOnUser = useRef(false);
   const heading = useRef<number | null>(null);
+  const camera = useRef({ ...CRUISE });
   // True once the map style has loaded (MapLibre's own check also waits for our route data).
   const styleReady = useRef(false);
   const [paused, setPaused] = useState(false);
@@ -131,43 +166,87 @@ export function RealMap({
       getComputedStyle(holder.current!).getPropertyValue("--theme-route").trim() || "#22c875";
     const firstLabel = m.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
 
-    // 3D buildings, if this map style has building shapes and none of its own in 3D.
     const layers = m.getStyle().layers;
-    const flat = layers.find(
-      (layer) => "source-layer" in layer && layer["source-layer"] === "building",
-    ) as { source?: string } | undefined;
-    const has3d = layers.some((layer) => layer.type === "fill-extrusion");
-    if (!has3d && flat?.source && !m.getLayer(BUILDINGS_LAYER)) {
+    const firstLine = layers.find((layer) => layer.type === "line")?.id;
+
+    // Hill shading, under the roads.
+    if (!m.getSource(HILLS_SOURCE)) {
       try {
+        m.addSource(HILLS_SOURCE, {
+          type: "raster-dem",
+          tiles: [ELEVATION_TILES],
+          encoding: "terrarium",
+          tileSize: 256,
+          maxzoom: 14,
+          attribution: "Elevation: AWS Terrain Tiles",
+        });
+        m.addLayer(
+          {
+            id: HILLS_LAYER,
+            type: "hillshade",
+            source: HILLS_SOURCE,
+            paint: isLight
+              ? {
+                  "hillshade-shadow-color": "#8d97a3",
+                  "hillshade-highlight-color": "#ffffff",
+                  "hillshade-accent-color": "#b9c1ca",
+                  "hillshade-exaggeration": 0.3,
+                }
+              : {
+                  "hillshade-shadow-color": "#000000",
+                  "hillshade-highlight-color": "#2c3444",
+                  "hillshade-accent-color": "#11151e",
+                  "hillshade-exaggeration": 0.45,
+                },
+          },
+          firstLine,
+        );
+      } catch {
+        // Shading is a nice extra; the map works without it.
+      }
+    }
+
+    // 3D buildings with real heights, unless this map style already has its own.
+    const has3d = layers.some((layer) => layer.type === "fill-extrusion");
+    if (!has3d && !m.getLayer(BUILDINGS_LAYER)) {
+      try {
+        if (!m.getSource(BUILDINGS_SOURCE)) {
+          m.addSource(BUILDINGS_SOURCE, { type: "vector", url: BUILDINGS_TILES });
+        }
         m.addLayer(
           {
             id: BUILDINGS_LAYER,
             type: "fill-extrusion",
-            source: flat.source,
+            source: BUILDINGS_SOURCE,
             "source-layer": "building",
-            minzoom: 14.5,
+            minzoom: 14,
             paint: {
-              "fill-extrusion-color": isLight ? "#d8dbe2" : "#20242e",
+              "fill-extrusion-color": isLight ? "#e2e0dc" : "#262b37",
               "fill-extrusion-height": [
-                "coalesce",
-                ["get", "render_height"],
-                ["get", "height"],
-                10,
-              ],
-              "fill-extrusion-base": [
-                "coalesce",
-                ["get", "render_min_height"],
-                ["get", "min_height"],
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                14,
                 0,
+                15,
+                ["coalesce", ["get", "render_height"], 6],
               ],
-              "fill-extrusion-opacity": 0.75,
+              "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
+              "fill-extrusion-opacity": 0.85,
             },
           },
           firstLabel,
         );
       } catch {
-        // Some map styles don't have building data: just skip 3D buildings.
+        // No building data available: the map works without 3D buildings.
       }
+    }
+
+    // Sky and haze on the horizon, seen when the driving view tilts.
+    try {
+      m.setSky(isLight ? SKY.day : SKY.night);
+    } catch {
+      // Older browsers: no sky, still fine.
     }
 
     // Route line.
@@ -226,6 +305,7 @@ export function RealMap({
         pitchWithRotate: false,
         dragRotate: false,
         touchPitch: false,
+        maxPitch: 70,
         fadeDuration: 150,
       });
     } catch {
@@ -236,6 +316,12 @@ export function RealMap({
     map.current = m;
 
     m.on("dragstart", () => setPaused(true));
+    // Keep the map credits folded behind the (i) button so they don't cover buttons.
+    m.once("load", () => {
+      holder.current
+        ?.querySelector(".maplibregl-ctrl-attrib")
+        ?.classList.remove("maplibregl-compact-show");
+    });
     m.on("style.load", () => {
       styleReady.current = true;
       drawOverlays();
@@ -364,17 +450,23 @@ export function RealMap({
 
     if (mode === "follow" && !paused) {
       const height = holder.current?.clientHeight ?? 600;
+      // Glide between the cruising and close-to-a-turn camera.
+      const target = closeTurn ? TURN : CRUISE;
+      camera.current = {
+        zoom: camera.current.zoom + (target.zoom - camera.current.zoom) * 0.15,
+        pitch: camera.current.pitch + (target.pitch - camera.current.pitch) * 0.15,
+      };
       m.easeTo({
         center: lngLat(car.pos),
         bearing: heading.current,
-        pitch: 55,
-        zoom: 16.5,
+        pitch: camera.current.pitch,
+        zoom: camera.current.zoom,
         padding: { top: height * 0.4, bottom: 0, left: 0, right: 0 },
         duration: 260,
         easing: (t) => t,
       });
     }
-  }, [car?.pos.lat, car?.pos.lng, car?.bearing, mode, paused]);
+  }, [car?.pos.lat, car?.pos.lng, car?.bearing, mode, paused, closeTurn]);
 
   // Show the whole route.
   const fitRoute = (animate: boolean) => {

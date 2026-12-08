@@ -1810,3 +1810,79 @@
   background: var(--color-go-bright);
   box-shadow: 0 0 0 4px var(--color-go-soft);
 }
+
+/* Lane guidance, highway signs and speed limit */
+.turn-lanes {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  justify-content: center;
+  gap: var(--space-1);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.lane-arrow {
+  width: 28px;
+  height: 32px;
+  padding: 2px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.32;
+}
+
+.lane-arrow.is-used {
+  opacity: 1;
+}
+
+.lane-arrow + .lane-arrow {
+  border-left: 1px dashed rgba(255, 255, 255, 0.28);
+}
+
+.road-sign {
+  margin-right: var(--space-2);
+  padding: 1px 7px;
+  border: 1.5px solid #fff;
+  border-radius: 5px;
+  background: #0b6b3a;
+  color: #fff;
+  font-size: var(--font-size-micro);
+  font-style: normal;
+  font-weight: var(--font-weight-heavy);
+  letter-spacing: 0.04em;
+  vertical-align: 2px;
+}
+
+.speed-limit {
+  position: absolute;
+  z-index: 4;
+  left: var(--space-4);
+  bottom: 250px;
+  width: 52px;
+  padding: 5px 0 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border: 3px solid #111;
+  border-radius: 8px;
+  outline: 2px solid #fff;
+  background: #fff;
+  color: #111;
+  box-shadow: var(--shadow-card);
+  line-height: 1;
+}
+
+.speed-limit span {
+  font-size: 8px;
+  font-weight: var(--font-weight-heavy);
+  letter-spacing: 0.04em;
+}
+
+.speed-limit strong {
+  margin-top: 2px;
+  font-size: 24px;
+  font-weight: var(--font-weight-heavy);
+}

@@ -6,6 +6,7 @@ import {
   ResultRow,
   SafetyButton,
   SearchBar,
+  SpeedLimitSign,
   SuggestionChip,
   TripBar,
   TurnBanner,
@@ -22,6 +23,7 @@ import {
   metersAlong,
   pointAlong,
   searchPlaces,
+  speedLimitAt,
   straightRoute,
   toMiles,
   useLocation,
@@ -439,15 +441,25 @@ function nextStep(place: Place, route: Route | null, traveled: number, progress:
       : [{ distance: "", instruction: "Head toward", street: place.name }];
     return turns[Math.min(Math.floor(progress * turns.length), turns.length - 1)];
   }
+  const { next, toNext } = upcoming(route, traveled);
+  return {
+    distance: formatStepDistance(toNext),
+    instruction: next.instruction,
+    street: next.street,
+    sign: next.sign,
+    toward: next.toward,
+    // Lane arrows only once the turn is within about a mile.
+    lanes: toNext < 1600 ? next.lanes : undefined,
+  };
+}
+
+/** The next maneuver on a real route, and how many meters away it is. */
+function upcoming(route: Route, traveled: number) {
   const { steps } = route;
   let i = 0;
   while (i + 1 < steps.length && steps[i + 1].at <= traveled) i += 1;
   const next = steps[Math.min(i + 1, steps.length - 1)];
-  return {
-    distance: formatStepDistance(Math.max(0, next.at - traveled)),
-    instruction: next.instruction,
-    street: next.street,
-  };
+  return { next, toNext: Math.max(0, next.at - traveled) };
 }
 
 function NavigationScreen({
@@ -488,6 +500,13 @@ function NavigationScreen({
     return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }, [remainingMinutes]);
   const locationBlocked = loc.status === "denied" || loc.status === "unsupported";
+  const speedLimit = route ? speedLimitAt(route, traveled) : null;
+  // Move the camera in when a real turn is close (not for "continue straight").
+  const turnAhead = route?.real ? upcoming(route, traveled) : null;
+  const closeTurn =
+    !!turnAhead &&
+    turnAhead.toNext < 180 &&
+    !/^(Continue|Start driving)/.test(turnAhead.next.instruction);
 
   return (
     <main className="navigation-screen">
@@ -500,9 +519,11 @@ function NavigationScreen({
           destination={place}
           label={`Map showing route to ${place.name}`}
           recenterTop={196}
+          closeTurn={closeTurn}
         />
       </div>
       <TurnBanner step={nextStep(place, route, traveled, progress)} />
+      {speedLimit && <SpeedLimitSign mph={speedLimit} />}
       {prompt === "offline" && (
         <div className="navigation-prompt">
           <ContextPrompt

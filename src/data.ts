@@ -3,6 +3,12 @@ export type TurnStep = {
   instruction: string;
   street: string;
   hazard?: string;
+  /** Lane arrows for the next turn (only when it's close). */
+  lanes?: { dirs: string[]; use: boolean }[];
+  /** Highway sign, e.g. "EXIT 28B" or "I-5". */
+  sign?: string;
+  /** Where the road leads, from the highway signs. */
+  toward?: string;
 };
 
 export type Place = {
