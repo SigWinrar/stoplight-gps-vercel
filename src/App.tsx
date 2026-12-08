@@ -65,7 +65,38 @@ type Reroute =
 type PlannedMiss = { at: number; path: Route | null };
 type Loc = ReturnType<typeof useLocation>;
 
-const SIMULATION_MS = 60_000;
+// Simulated driving: drive at the speed limit, ease off before turns, stop at the end.
+const MPH = 0.44704; // meters per second in 1 mph
+const DEFAULT_MPH = 30; // when the speed limit isn't known
+const ACCEL = 2.0; // m/s² speeding up
+const DECEL = 2.5; // m/s² slowing down (gentle braking)
+const SIM_RATES = [1, 4, 10] as const;
+
+/** How fast to take each kind of turn (m/s); null = no need to slow down. */
+function turnSpeed(maneuver: string): number | null {
+  if (maneuver === "uturn") return 4;
+  if (maneuver === "left" || maneuver === "right" || maneuver.startsWith("sharp")) return 6; // ~13 mph
+  if (maneuver === "roundabout") return 7;
+  if (maneuver.startsWith("slight") || maneuver.startsWith("exit") || maneuver === "merge") return 11; // ~25 mph
+  return null;
+}
+
+/** The speed the car wants right now (m/s): the limit, less if a turn or the end is coming up. */
+function targetSpeed(route: Route, meters: number, limitMph: number | null, skipTurnAt?: number) {
+  let target = (limitMph ?? DEFAULT_MPH) * MPH;
+  for (const step of route.steps) {
+    const ahead = step.at - meters;
+    if (ahead <= 0 || ahead > 500) continue;
+    // The turn the driver is about to miss: they don't slow down for it.
+    if (skipTurnAt !== undefined && Math.abs(step.at - skipTurnAt) < 1) continue;
+    const slow = turnSpeed(step.maneuver);
+    // Fastest speed from which you can still brake gently down to the turn speed.
+    if (slow !== null) target = Math.min(target, Math.sqrt(slow * slow + 2 * DECEL * ahead));
+  }
+  const toEnd = route.meters - meters;
+  target = Math.min(target, Math.sqrt(2 * DECEL * Math.max(0, toEnd)));
+  return Math.max(target, toEnd > 3 ? 2 : 0);
+}
 const FUEL_LEVEL = 18;
 
 /**
@@ -94,7 +125,7 @@ function appNow() {
   return new Date(DEMO_START === null ? Date.now() : DEMO_START + (Date.now() - LOADED_AT));
 }
 
-const MISSED_TURN_METERS = 250; // how far the car goes the wrong way in the reroute demo
+const MISSED_TURN_METERS = 120; // how far the car goes the wrong way in the reroute demo
 
 function LiveClock() {
   const [now, setNow] = useState(appNow());
@@ -765,6 +796,9 @@ function NavigationScreen({
   rerouting,
   roadWorkStep,
   closure,
+  speedLimit,
+  simRate,
+  onSimRate,
   canMissTurn,
   demoBusy,
   onDemoReroute,
@@ -778,6 +812,9 @@ function NavigationScreen({
   rerouting: RerouteReason | null;
   roadWorkStep: number | null;
   closure: LatLng | null;
+  speedLimit: number | null;
+  simRate: number;
+  onSimRate: () => void;
   canMissTurn: boolean;
   demoBusy: boolean;
   onDemoReroute: (reason: "missed" | "closed") => void;
@@ -810,13 +847,6 @@ function NavigationScreen({
     onDemoSheet(open); // pause the simulated drive while choosing
   };
   // The street you're on now (the step you're driving along).
-  const currentStreet = (() => {
-    if (!route?.real) return "";
-    let i = 0;
-    while (i + 1 < route.steps.length && route.steps[i + 1].at <= traveled) i += 1;
-    return route.steps[i].street;
-  })();
-  const speedLimit = useSpeedLimit(rerouting ? null : route, traveled, currentStreet, driveMode === "sim");
   // Move the camera in when a real turn is close (not for "continue straight").
   const turnAhead = route?.real ? upcoming(route, traveled) : null;
   const closeTurn =
@@ -890,6 +920,15 @@ function NavigationScreen({
         </div>
       )}
       <div className="drive-progress-label">{Math.round(progress * 100)}% of trip</div>
+      {driveMode === "sim" && (
+        <button
+          className="sim-rate-button"
+          onClick={onSimRate}
+          aria-label={`Simulation speed ${simRate} times. Tap to change.`}
+        >
+          {simRate}×
+        </button>
+      )}
       {driveMode === "sim" && !rerouting && !demoBusy && route?.real && (
         <button className="reroute-demo-button" onClick={() => setDemoSheet(true)}>
           <span aria-hidden="true">↻</span>
@@ -1064,7 +1103,10 @@ export default function App() {
   const [place, setPlace] = useState<Place>(places.find((item) => item.id === "balboa")!);
   const [previewFrom, setPreviewFrom] = useState<"home" | "search">("home");
   const [theme, setTheme] = useState<Theme>("true-black");
-  const [elapsed, setElapsed] = useState(DEMO === "3" ? 18_000 : DEMO === "reroute" ? 2_000 : 0);
+  // Simulated drive: how far along the route the car is (meters), and how fast it's going.
+  const [simMeters, setSimMeters] = useState(0);
+  const simSpeed = useRef(0);
+  const [simRate, setSimRate] = useState<(typeof SIM_RATES)[number]>(1);
   const [prompt, setPrompt] = useState<DiscoveryPrompt>(null);
   const [themeSheet, setThemeSheet] = useState(false);
   const [homeColors, setHomeColors] = useHomeColors();
@@ -1084,6 +1126,7 @@ export default function App() {
   const [rerouted, setRerouted] = useState(false);
   const [demoPaused, setDemoPaused] = useState(false);
   const [driftTick, setDriftTick] = useState(0);
+  const driftClock = useRef(0); // simulated ms since the car missed the turn
   const missedTurnDone = useRef(false);
   const [plannedMiss, setPlannedMiss] = useState<PlannedMiss | null>(null);
   const offRouteCount = useRef(0);
@@ -1138,18 +1181,18 @@ export default function App() {
       liveBest.current = Math.max(liveBest.current, metersAlong(route, loc.position));
       traveled = liveBest.current;
     } else {
-      traveled = (elapsed / SIMULATION_MS) * route.meters;
+      traveled = Math.min(simMeters, route.meters);
     }
   }
   const progress = route
     ? Math.min(traveled / (route.meters || 1), 1)
-    : Math.min(elapsed / SIMULATION_MS, 1);
+    : 0;
   // Rerouting demo: after missing the turn, the car follows the real road it ended up on.
   const driftCar =
     reroute?.phase === "drift"
       ? pointAlong(
           reroute.path,
-          Math.min(1, (Date.now() - reroute.start) / reroute.duration) *
+          Math.min(1, driftClock.current / reroute.duration) *
             Math.min(reroute.path.meters, MISSED_TURN_METERS),
         )
       : reroute?.phase === "fetch"
@@ -1167,9 +1210,8 @@ export default function App() {
         }
       : pointAlong(route, traveled);
   const nearEnd =
-    driveMode === "live" &&
-    loc.position !== null &&
-    haversine(loc.position, place) < 40;
+    (driveMode === "live" && loc.position !== null && haversine(loc.position, place) < 40) ||
+    (driveMode === "sim" && route !== null && route.meters - traveled < 6);
 
   const tone = mapTone(theme, screen === "home" ? homeColors : null);
 
@@ -1222,8 +1264,9 @@ export default function App() {
     missedTurnDone.current = true;
     const step = nextTurnAhead(route, route.meters * 0.12) ?? nextTurnAhead(route, 0);
     if (step === null) return;
-    const startAt = Math.max(0, route.steps[step].at / route.meters - 0.1);
-    setElapsed(startAt * SIMULATION_MS);
+    // Start about 100 m before the turn, already driving at city speed.
+    setSimMeters(Math.max(0, route.steps[step].at - 100));
+    simSpeed.current = 12;
     planMissedTurn(step);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, screen]);
@@ -1240,12 +1283,14 @@ export default function App() {
     setPlannedMiss(null);
     setDemoPaused(false);
     const meters = Math.min(path.meters, MISSED_TURN_METERS);
+    driftClock.current = 0;
     setReroute({
       phase: "drift",
       reason: "missed",
       path,
       start: Date.now(),
-      duration: Math.min(4500, Math.max(2200, meters * 12)),
+      // Same speed the car was going (a missed turn isn't taken at a crawl).
+      duration: (meters / Math.max(simSpeed.current, 7)) * 1000,
     });
   }, [traveled, plannedMiss, route, screen, driveMode, reroute]);
 
@@ -1254,18 +1299,6 @@ export default function App() {
     if (reroute) setPrompt(null);
   }, [reroute]);
 
-  // Animate the wrong-way drive, then look for a new route from where the car ended up.
-  useEffect(() => {
-    if (reroute?.phase !== "drift") return;
-    const timer = window.setInterval(() => {
-      setDriftTick((tick) => tick + 1);
-      if (Date.now() - reroute.start >= reroute.duration) {
-        const end = pointAlong(reroute.path, Math.min(reroute.path.meters, MISSED_TURN_METERS));
-        setReroute({ phase: "fetch", reason: reroute.reason, pos: end.pos, bearing: end.bearing });
-      }
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [reroute]);
 
   // Live GPS: if you're well off the route for a few updates, reroute from where you are.
   useEffect(() => {
@@ -1345,7 +1378,8 @@ export default function App() {
       if (controller.signal.aborted) return;
       const fresh = found as Route;
       setTrip({ placeId: place.id, route: fresh, from: trip?.from ?? "fallback" });
-      setElapsed(0);
+      setSimMeters(0);
+      simSpeed.current = Math.min(simSpeed.current, 8); // pull away gently on the new route
       liveBest.current = 0;
       setRerouted(true);
       setReroute(null);
@@ -1365,13 +1399,70 @@ export default function App() {
     return () => window.removeEventListener("offline", lost);
   }, [screen]);
 
+  // Speed limit where the car is (shown on the sign, and the simulated car drives at it).
+  const currentStreet = (() => {
+    if (!route?.real) return "";
+    let i = 0;
+    while (i + 1 < route.steps.length && route.steps[i + 1].at <= traveled) i += 1;
+    return route.steps[i].street;
+  })();
+  const speedLimit = useSpeedLimit(
+    screen === "navigation" && !reroute ? route : null,
+    traveled,
+    currentStreet,
+    driveMode === "sim",
+  );
+
+  // Flow 3 starts mid-drive: about 30% into the Flow 1 route, already moving.
+  const flow3Started = useRef(false);
   useEffect(() => {
-    if (!driving) return;
-    const timer = window.setInterval(() => {
-      setElapsed((current) => Math.min(current + 250, SIMULATION_MS));
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [driving]);
+    if (DEMO !== "3" || flow3Started.current || !route || screen !== "navigation") return;
+    flow3Started.current = true;
+    setSimMeters(route.meters * 0.3);
+    simSpeed.current = 12;
+  }, [route, screen]);
+
+  // Smooth simulated driving: move a little every screen frame.
+  const live = useRef({ route, speedLimit, simRate, reroute, plannedMiss });
+  live.current = { route, speedLimit, simRate, reroute, plannedMiss };
+  const drifting = reroute?.phase === "drift";
+  useEffect(() => {
+    if (!driving && !drifting) return;
+    let frame = 0;
+    let last = performance.now();
+    let lastDraw = 0;
+    const step = (now: number) => {
+      // Simulated seconds since the last frame (capped, e.g. after switching tabs).
+      const dt = (Math.min(now - last, 100) / 1000) * live.current.simRate;
+      last = now;
+      const current = live.current;
+      if (current.reroute?.phase === "drift") {
+        driftClock.current += dt * 1000;
+        if (driftClock.current >= current.reroute.duration) {
+          const path = current.reroute.path;
+          const end = pointAlong(path, Math.min(path.meters, MISSED_TURN_METERS));
+          setReroute({ phase: "fetch", reason: current.reroute.reason, pos: end.pos, bearing: end.bearing });
+          return;
+        }
+        if (now - lastDraw > 30) {
+          lastDraw = now;
+          setDriftTick((tick) => tick + 1);
+        }
+      } else if (current.route) {
+        const r = current.route;
+        setSimMeters((meters) => {
+          const want = targetSpeed(r, meters, current.speedLimit, current.plannedMiss?.at);
+          const speed = simSpeed.current;
+          const change = want > speed ? Math.min(want - speed, ACCEL * dt) : -Math.min(speed - want, DECEL * dt);
+          simSpeed.current = Math.max(0, speed + change);
+          return Math.min(r.meters, meters + simSpeed.current * dt);
+        });
+      }
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [driving, drifting]);
 
   useEffect(() => {
     if (screen !== "navigation" || reroute) return;
@@ -1408,7 +1499,8 @@ export default function App() {
   };
 
   const startDrive = () => {
-    setElapsed(0);
+    setSimMeters(0);
+    simSpeed.current = 0;
     liveBest.current = 0;
     shown.current = { offline: false, theme: false, ...randomPrompts() };
     setSignalLost(false);
@@ -1422,7 +1514,8 @@ export default function App() {
   };
 
   const returnHome = () => {
-    setElapsed(0);
+    setSimMeters(0);
+    simSpeed.current = 0;
     setReroute(null);
     setPlannedMiss(null);
     setClosure(null);
@@ -1473,7 +1566,7 @@ export default function App() {
             loc={loc}
             onDriveMode={(mode) => {
               liveBest.current = traveled;
-              if (mode === "sim" && route) setElapsed((traveled / route.meters) * SIMULATION_MS);
+              if (mode === "sim") setSimMeters(traveled);
               setDriveMode(mode);
             }}
             prompt={prompt}
@@ -1481,6 +1574,11 @@ export default function App() {
             rerouting={reroute?.reason ?? null}
             roadWorkStep={roadWorkStep}
             closure={closure}
+            speedLimit={speedLimit}
+            simRate={simRate}
+            onSimRate={() =>
+              setSimRate((rate) => SIM_RATES[(SIM_RATES.indexOf(rate) + 1) % SIM_RATES.length])
+            }
             canMissTurn={nextTurnAhead(route, traveled) !== null}
             demoBusy={plannedMiss !== null}
             onDemoSheet={setDemoPaused}

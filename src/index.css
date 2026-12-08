@@ -2222,3 +2222,21 @@
   font-weight: var(--font-weight-bold);
   cursor: pointer;
 }
+
+/* Simulated drive speed: 1x (real speed), 4x, 10x */
+.sim-rate-button {
+  position: absolute;
+  z-index: 4;
+  right: var(--space-4);
+  bottom: 198px;
+  min-width: 52px;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--theme-border);
+  border-radius: var(--radius-pill);
+  background: var(--theme-surface);
+  color: var(--theme-text);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-heavy);
+  cursor: pointer;
+}

@@ -222,6 +222,7 @@ export function RealMap({
   const centeredOnUser = useRef(false);
   const heading = useRef<number | null>(null);
   const camera = useRef({ ...CRUISE });
+  const lastCarUpdate = useRef(0);
   // True once the map style has loaded (MapLibre's own check also waits for our route data).
   const styleReady = useRef(false);
   const [paused, setPaused] = useState(false);
@@ -639,8 +640,14 @@ export function RealMap({
       return;
     }
     // Smooth out sudden direction changes at corners of the route line.
+    // How long since the last position: every frame (simulated) or ~1 s (real GPS).
+    const now = performance.now();
+    const gap = Math.min(now - lastCarUpdate.current, 1500);
+    lastCarUpdate.current = now;
+    // Turn smoothly (time-based, so it feels the same at any update rate).
+    const turnAmount = 1 - Math.exp(-gap / 250);
     heading.current =
-      heading.current === null ? car.bearing : easeAngle(heading.current, car.bearing, 0.35);
+      heading.current === null ? car.bearing : easeAngle(heading.current, car.bearing, turnAmount);
     if (!markers.current.car) {
       markers.current.car = new maplibregl.Marker({
         element: makeMarker("sl-car", "<i><b></b></i>"),
@@ -658,19 +665,22 @@ export function RealMap({
       const height = holder.current?.clientHeight ?? 600;
       // Glide between the cruising and close-to-a-turn camera.
       const target = closeTurn ? TURN : CRUISE;
+      const blend = 1 - Math.exp(-gap / 700);
       camera.current = {
-        zoom: camera.current.zoom + (target.zoom - camera.current.zoom) * 0.15,
-        pitch: camera.current.pitch + (target.pitch - camera.current.pitch) * 0.15,
+        zoom: camera.current.zoom + (target.zoom - camera.current.zoom) * blend,
+        pitch: camera.current.pitch + (target.pitch - camera.current.pitch) * blend,
       };
-      m.easeTo({
+      const view = {
         center: lngLat(car.pos),
         bearing: heading.current,
         pitch: camera.current.pitch,
         zoom: camera.current.zoom,
         padding: { top: height * 0.4, bottom: 0, left: 0, right: 0 },
-        duration: 260,
-        easing: (t) => t,
-      });
+      };
+      // Frequent updates (simulated drive): place the camera exactly every frame.
+      // Occasional updates (real GPS): glide to the new spot.
+      if (gap < 120) m.jumpTo(view);
+      else m.easeTo({ ...view, duration: Math.min(gap, 1000), easing: (t) => t });
     }
   }, [car?.pos.lat, car?.pos.lng, car?.bearing, mode, paused, closeTurn]);
 
