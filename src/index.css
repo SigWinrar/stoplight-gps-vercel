@@ -1595,7 +1595,7 @@
   box-shadow: 0 0 4px #000;
 }
 
-/* Real map (OpenStreetMap data, CARTO style) */
+/* Real map (MapLibre vector map) */
 .real-map {
   position: absolute;
   inset: var(--space-0);
@@ -1605,56 +1605,78 @@
   background: var(--theme-map);
 }
 
-.real-map-canvas,
-.real-map-canvas.leaflet-container {
+.real-map-canvas {
   position: absolute;
   inset: var(--space-0);
   background: var(--theme-map);
   font-family: inherit;
 }
 
-.real-map-canvas.is-light,
-.real-map-canvas.is-light.leaflet-container {
+.real-map-canvas.is-light {
   background: #e9eef3;
 }
 
-.real-map-canvas .leaflet-tile-pane {
+.real-map-canvas canvas {
   filter: var(--map-filter, none);
 }
 
 .real-map .map-fade {
-  z-index: 500;
+  z-index: 1;
 }
 
-.real-map .leaflet-control-attribution {
+/* While driving, keep the car arrow (low on screen) out of the fade. */
+.navigation-map .map-fade {
+  background: linear-gradient(
+    180deg,
+    var(--color-map-fade),
+    transparent 24%,
+    transparent 88%,
+    var(--theme-background) 100%
+  );
+}
+
+.real-map-failed {
+  position: absolute;
+  inset: 40% var(--space-6) auto;
+  z-index: 2;
+  color: var(--theme-text-muted);
+  font-size: var(--font-size-caption);
+  text-align: center;
+}
+
+.real-map .maplibregl-ctrl-attrib {
   margin: 0 var(--space-1) var(--space-1) 0;
-  padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: rgba(0, 0, 0, 0.55);
   color: #b5b5b5;
   font-size: 9px;
-  line-height: 1.5;
 }
 
-.real-map .leaflet-control-attribution a {
+.real-map .maplibregl-ctrl-attrib a {
   color: #dcdcdc;
 }
 
-.sl-route {
-  stroke: var(--theme-route);
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.real-map .maplibregl-ctrl-attrib.maplibregl-compact {
+  min-height: 20px;
 }
 
-.sl-route--guess {
-  stroke-dasharray: 8 12;
+.real-map .maplibregl-ctrl-attrib-button {
+  filter: invert(1);
 }
 
-.sl-route-glow {
-  stroke: var(--theme-route);
-  stroke-opacity: 0.22;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.sl-user {
+  width: 22px;
+  height: 22px;
+}
+
+.sl-car {
+  width: 34px;
+  height: 34px;
+}
+
+.sl-dest {
+  width: 26px;
+  height: 34px;
 }
 
 .sl-user i {

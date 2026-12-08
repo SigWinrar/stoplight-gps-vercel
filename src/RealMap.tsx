@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import L from "leaflet";
-import "leaflet/dist/leaflet.css";
+import * as maplibregl from "maplibre-gl";
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
+import "maplibre-gl/dist/maplibre-gl.css";
 import { FALLBACK_ORIGIN, type LatLng, type Route } from "./geo";
 
+// MapLibre draws the map itself (vector map), so labels stay sharp, zooming
+// is smooth, and while driving the map can tilt in 3D and turn with you.
+maplibregl.setWorkerUrl(workerUrl);
+
 /**
- * A real street map (OpenStreetMap data, CARTO map style) that can show your
- * location, a route, a destination pin and the moving car arrow.
+ * A real street map that can show your location, a route, a destination pin
+ * and the moving car arrow.
  *
  * mode:
  * - "explore": starts on your location; drag and pinch freely.
  * - "fit":     zooms to show the whole route.
- * - "follow":  keeps the car arrow centered while driving.
+ * - "follow":  driving view: tilted 3D map that turns with the car.
  */
 export type MapTone = "night" | "day" | "amber" | "low-blue" | { hue: number };
 
@@ -30,36 +35,56 @@ type Props = {
 };
 
 /**
- * Optional: a free CARTO basemaps key (carto.com/basemaps/apikey) gives a
- * nicer dark map style. Leave it empty to use OpenStreetMap's own map tiles,
- * which need no key and are darkened here with a CSS filter at night.
+ * Free CARTO basemaps key (carto.com/basemaps/apikey) for the Dark Matter
+ * (night) and Voyager (day) styles. Leave it empty to use OpenFreeMap,
+ * which needs no key at all.
  */
-const CARTO_KEY = "";
+const CARTO_KEY = "cb1_5muy_1_474ded64c8efe82e5edb42da";
 
-const OSM_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-const OSM_ATTRIBUTION =
-  '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
-const CARTO_TILES = {
-  dark: `https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
-  light: `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
+const STYLES = {
+  carto: {
+    night: `https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json?key=${CARTO_KEY}`,
+    day: `https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json?key=${CARTO_KEY}`,
+  },
+  free: {
+    night: "https://tiles.openfreemap.org/styles/dark",
+    day: "https://tiles.openfreemap.org/styles/liberty",
+  },
 };
+type Provider = keyof typeof STYLES;
 
-// Turns the light OpenStreetMap map into a dark one: invert, then turn the
-// colors back around so water stays blue and parks stay green.
-const DARKEN = "invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.85) saturate(0.45)";
+// If CARTO refuses (bad key, or the key is limited to other websites), every
+// map switches to OpenFreeMap for the rest of the visit.
+let cartoRefused = false;
 
+/** Extra tint for the Amber, Low-blue and custom-color themes. */
 function toneFilter(tone: MapTone): string {
-  const base = CARTO_KEY ? "" : DARKEN;
-  if (tone === "day") return "none";
-  if (tone === "amber") return `${base} sepia(1) saturate(2.2) hue-rotate(-12deg) brightness(0.8)`;
-  if (tone === "low-blue") return `${base} sepia(0.55) saturate(0.9) brightness(0.9)`;
+  if (tone === "amber") return "sepia(1) saturate(2.2) hue-rotate(-12deg) brightness(0.8)";
+  if (tone === "low-blue") return "sepia(0.55) saturate(0.9) brightness(0.9)";
   if (typeof tone === "object") {
-    return `${base} sepia(1) saturate(2.5) hue-rotate(${tone.hue - 40}deg) brightness(0.75)`;
+    return `sepia(1) saturate(2.5) hue-rotate(${tone.hue - 40}deg) brightness(0.75)`;
   }
-  return base || "none";
+  return "none";
 }
 
-const ll = (p: LatLng): L.LatLngExpression => [p.lat, p.lng];
+const lngLat = (p: LatLng): [number, number] => [p.lng, p.lat];
+
+/** Turns smoothly from one compass direction to another (the short way round). */
+function easeAngle(from: number, to: number, amount: number) {
+  const diff = ((to - from + 540) % 360) - 180;
+  return (from + diff * amount + 360) % 360;
+}
+
+function makeMarker(className: string, html: string) {
+  const element = document.createElement("div");
+  element.className = className;
+  element.innerHTML = html;
+  return element;
+}
+
+const ROUTE_SOURCE = "sl-route";
+const ROUTE_LAYERS = ["sl-route-casing", "sl-route-line"];
+const BUILDINGS_LAYER = "sl-3d-buildings";
 
 export function RealMap({
   mode,
@@ -74,159 +99,312 @@ export function RealMap({
   recenterTop = 140,
 }: Props) {
   const holder = useRef<HTMLDivElement>(null);
-  const map = useRef<L.Map | null>(null);
-  const tiles = useRef<L.TileLayer | null>(null);
-  const layers = useRef<{
-    user?: L.Marker;
-    car?: L.Marker;
-    dest?: L.Marker;
-    glow?: L.Polyline;
-    line?: L.Polyline;
+  const map = useRef<maplibregl.Map | null>(null);
+  const markers = useRef<{
+    user?: maplibregl.Marker;
+    car?: maplibregl.Marker;
+    dest?: maplibregl.Marker;
   }>({});
   const centeredOnUser = useRef(false);
+  const heading = useRef<number | null>(null);
+  // True once the map style has loaded (MapLibre's own check also waits for our route data).
+  const styleReady = useRef(false);
   const [paused, setPaused] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [provider, setProvider] = useState<Provider>(
+    CARTO_KEY && !cartoRefused ? "carto" : "free",
+  );
+
+  const light = tone === "day";
+  const styleUrl = STYLES[provider][light ? "day" : "night"];
+
+  // Latest props, for code that runs later (after a style finishes loading).
+  const latest = useRef({ route, light, mode });
+  latest.current = { route, light, mode };
+
+  /** Draws the route line under the street names, and adds 3D buildings. */
+  const drawOverlays = () => {
+    const m = map.current;
+    if (!m || !styleReady.current) return;
+    const { route: r, light: isLight } = latest.current;
+    const color =
+      getComputedStyle(holder.current!).getPropertyValue("--theme-route").trim() || "#22c875";
+    const firstLabel = m.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
+
+    // 3D buildings, if this map style has building shapes and none of its own in 3D.
+    const layers = m.getStyle().layers;
+    const flat = layers.find(
+      (layer) => "source-layer" in layer && layer["source-layer"] === "building",
+    ) as { source?: string } | undefined;
+    const has3d = layers.some((layer) => layer.type === "fill-extrusion");
+    if (!has3d && flat?.source && !m.getLayer(BUILDINGS_LAYER)) {
+      try {
+        m.addLayer(
+          {
+            id: BUILDINGS_LAYER,
+            type: "fill-extrusion",
+            source: flat.source,
+            "source-layer": "building",
+            minzoom: 14.5,
+            paint: {
+              "fill-extrusion-color": isLight ? "#d8dbe2" : "#20242e",
+              "fill-extrusion-height": [
+                "coalesce",
+                ["get", "render_height"],
+                ["get", "height"],
+                10,
+              ],
+              "fill-extrusion-base": [
+                "coalesce",
+                ["get", "render_min_height"],
+                ["get", "min_height"],
+                0,
+              ],
+              "fill-extrusion-opacity": 0.75,
+            },
+          },
+          firstLabel,
+        );
+      } catch {
+        // Some map styles don't have building data: just skip 3D buildings.
+      }
+    }
+
+    // Route line.
+    const data: maplibregl.GeoJSONSourceSpecification["data"] = {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "LineString",
+        coordinates: r ? r.line.map(([lat, lng]) => [lng, lat]) : [],
+      },
+    };
+    const source = m.getSource(ROUTE_SOURCE) as maplibregl.GeoJSONSource | undefined;
+    if (source) {
+      source.setData(data);
+    } else {
+      m.addSource(ROUTE_SOURCE, { type: "geojson", data });
+      m.addLayer(
+        {
+          id: "sl-route-casing",
+          type: "line",
+          source: ROUTE_SOURCE,
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: { "line-color": color, "line-opacity": 0.3, "line-width": 16 },
+        },
+        firstLabel,
+      );
+      m.addLayer(
+        {
+          id: "sl-route-line",
+          type: "line",
+          source: ROUTE_SOURCE,
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: { "line-color": color, "line-width": 7 },
+        },
+        firstLabel,
+      );
+    }
+    for (const id of ROUTE_LAYERS) m.setPaintProperty(id, "line-color", color);
+    m.setPaintProperty(
+      "sl-route-line",
+      "line-dasharray",
+      r && !r.real ? ["literal", [1.5, 2]] : ["literal", [1, 0]],
+    );
+  };
 
   // Create the map once.
   useEffect(() => {
-    const m = L.map(holder.current!, {
-      zoomControl: false,
-      attributionControl: true,
-      center: ll(user ?? FALLBACK_ORIGIN),
-      zoom: 14,
-    });
-    m.attributionControl.setPrefix(false);
-    m.on("dragstart", () => setPaused(true));
+    let m: maplibregl.Map;
+    try {
+      m = new maplibregl.Map({
+        container: holder.current!,
+        style: styleUrl,
+        center: lngLat(user ?? FALLBACK_ORIGIN),
+        zoom: 14,
+        attributionControl: { compact: true },
+        pitchWithRotate: false,
+        dragRotate: false,
+        touchPitch: false,
+        fadeDuration: 150,
+      });
+    } catch {
+      setFailed(true); // e.g. the browser has no WebGL
+      return;
+    }
+    m.touchZoomRotate.disableRotation();
     map.current = m;
 
-    // The map's box can change size after layout; keep tiles filling it.
-    const resize = new ResizeObserver(() => m.invalidateSize());
+    m.on("dragstart", () => setPaused(true));
+    m.on("style.load", () => {
+      styleReady.current = true;
+      drawOverlays();
+    });
+
+    // If CARTO refuses the key, switch every map to OpenFreeMap.
+    let styleLoaded = false;
+    m.on("style.load", () => {
+      styleLoaded = true;
+    });
+    const giveUpOnCarto = () => {
+      if (cartoRefused) return;
+      cartoRefused = true;
+      console.warn(
+        "CARTO refused the map (check the key and its allowed websites). Using OpenFreeMap instead.",
+      );
+      setProvider("free");
+    };
+    m.on("error", (event) => {
+      const err = event.error as (Error & { status?: number; url?: string }) | undefined;
+      const fromCarto = (err?.url ?? "").includes("cartocdn") || !styleLoaded;
+      if (
+        CARTO_KEY &&
+        fromCarto &&
+        (err?.status === 401 || err?.status === 403 || (!styleLoaded && !err?.status))
+      ) {
+        giveUpOnCarto();
+      }
+    });
+    const timer = window.setTimeout(() => {
+      if (!styleLoaded && styleUrl.includes("cartocdn")) giveUpOnCarto();
+    }, 8000);
+
+    const resize = new ResizeObserver(() => m.resize());
     resize.observe(holder.current!);
     return () => {
+      window.clearTimeout(timer);
       resize.disconnect();
       m.remove();
       map.current = null;
-      layers.current = {};
-      tiles.current = null;
+      markers.current = {};
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Map style: dark at night, light in Day mode, tinted for the other themes.
-  const light = tone === "day";
+  // Switch between the night and day map styles (or to the backup provider).
+  const firstStyle = useRef(styleUrl);
   useEffect(() => {
-    const m = map.current!;
-    tiles.current?.remove();
-    tiles.current = CARTO_KEY
-      ? L.tileLayer(light ? CARTO_TILES.light : CARTO_TILES.dark, {
-          maxZoom: 19,
-          attribution: `${OSM_ATTRIBUTION} © <a href="https://carto.com/attributions">CARTO</a>`,
-        }).addTo(m)
-      : L.tileLayer(OSM_TILES, { maxZoom: 19, attribution: OSM_ATTRIBUTION }).addTo(m);
-  }, [light]);
+    if (!map.current || styleUrl === firstStyle.current) return;
+    firstStyle.current = styleUrl;
+    styleReady.current = false;
+    map.current.setStyle(styleUrl);
+  }, [styleUrl]);
+
+  // Route line (and its color, which follows the theme).
+  useEffect(() => {
+    drawOverlays();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route, tone]);
 
   // Your location (blue dot). Hidden while driving: the car arrow shows it.
   useEffect(() => {
-    const m = map.current!;
+    const m = map.current;
+    if (!m) return;
     const show = user && mode !== "follow";
     if (!show) {
-      layers.current.user?.remove();
-      layers.current.user = undefined;
+      markers.current.user?.remove();
+      markers.current.user = undefined;
       return;
     }
-    if (!layers.current.user) {
-      layers.current.user = L.marker(ll(user), {
-        icon: L.divIcon({ className: "sl-user", html: "<i></i>", iconSize: [22, 22] }),
-        interactive: false,
-        keyboard: false,
-      }).addTo(m);
+    if (!markers.current.user) {
+      markers.current.user = new maplibregl.Marker({
+        element: makeMarker("sl-user", "<i></i>"),
+      })
+        .setLngLat(lngLat(user))
+        .addTo(m);
     } else {
-      layers.current.user.setLatLng(ll(user));
+      markers.current.user.setLngLat(lngLat(user));
     }
     if (mode === "explore" && !centeredOnUser.current && !paused) {
       centeredOnUser.current = true;
-      m.setView(ll(user), 15, { animate: true });
+      m.easeTo({ center: lngLat(user), zoom: 15, duration: 800 });
     }
-  }, [user, mode, paused]);
-
-  // Route line.
-  useEffect(() => {
-    const m = map.current!;
-    layers.current.glow?.remove();
-    layers.current.line?.remove();
-    layers.current.glow = layers.current.line = undefined;
-    if (!route) return;
-    layers.current.glow = L.polyline(route.line, {
-      className: "sl-route-glow",
-      weight: 14,
-      interactive: false,
-    }).addTo(m);
-    layers.current.line = L.polyline(route.line, {
-      className: route.real ? "sl-route" : "sl-route sl-route--guess",
-      weight: 6,
-      interactive: false,
-    }).addTo(m);
-  }, [route]);
+  }, [user?.lat, user?.lng, mode, paused]);
 
   // Destination pin.
   useEffect(() => {
-    const m = map.current!;
-    layers.current.dest?.remove();
-    layers.current.dest = undefined;
+    const m = map.current;
+    if (!m) return;
+    markers.current.dest?.remove();
+    markers.current.dest = undefined;
     if (!destination) return;
-    layers.current.dest = L.marker(ll(destination), {
-      icon: L.divIcon({ className: "sl-dest", html: "<i></i>", iconSize: [26, 34], iconAnchor: [13, 32] }),
-      interactive: false,
-      keyboard: false,
-    }).addTo(m);
+    markers.current.dest = new maplibregl.Marker({
+      element: makeMarker("sl-dest", "<i></i>"),
+      anchor: "bottom",
+    })
+      .setLngLat(lngLat(destination))
+      .addTo(m);
   }, [destination?.lat, destination?.lng]);
 
-  // Car arrow while driving.
+  // Car arrow, and the driving camera: tilted, turning with the car.
   useEffect(() => {
-    const m = map.current!;
+    const m = map.current;
+    if (!m) return;
     if (!car) {
-      layers.current.car?.remove();
-      layers.current.car = undefined;
+      markers.current.car?.remove();
+      markers.current.car = undefined;
+      heading.current = null;
       return;
     }
-    if (!layers.current.car) {
-      layers.current.car = L.marker(ll(car.pos), {
-        icon: L.divIcon({ className: "sl-car", html: "<i><b></b></i>", iconSize: [34, 34] }),
-        interactive: false,
-        keyboard: false,
-        zIndexOffset: 1000,
-      }).addTo(m);
+    // Smooth out sudden direction changes at corners of the route line.
+    heading.current =
+      heading.current === null ? car.bearing : easeAngle(heading.current, car.bearing, 0.35);
+    if (!markers.current.car) {
+      markers.current.car = new maplibregl.Marker({
+        element: makeMarker("sl-car", "<i><b></b></i>"),
+        rotationAlignment: "map",
+        pitchAlignment: "map",
+      })
+        .setLngLat(lngLat(car.pos))
+        .addTo(m);
     } else {
-      layers.current.car.setLatLng(ll(car.pos));
+      markers.current.car.setLngLat(lngLat(car.pos));
     }
-    const arrow = layers.current.car.getElement()?.querySelector("b") as HTMLElement | null;
-    if (arrow) arrow.style.transform = `rotate(${car.bearing}deg)`;
+    markers.current.car.setRotation(heading.current);
+
     if (mode === "follow" && !paused) {
-      m.setView(ll(car.pos), Math.max(m.getZoom(), 16), { animate: true, duration: 0.25 });
+      const height = holder.current?.clientHeight ?? 600;
+      m.easeTo({
+        center: lngLat(car.pos),
+        bearing: heading.current,
+        pitch: 55,
+        zoom: 16.5,
+        padding: { top: height * 0.4, bottom: 0, left: 0, right: 0 },
+        duration: 260,
+        easing: (t) => t,
+      });
     }
   }, [car?.pos.lat, car?.pos.lng, car?.bearing, mode, paused]);
 
   // Show the whole route.
-  const fitRoute = () => {
+  const fitRoute = (animate: boolean) => {
     const m = map.current;
-    if (!m || !layers.current.line) return;
-    m.fitBounds(layers.current.line.getBounds(), {
-      paddingTopLeft: [36, padTop],
-      paddingBottomRight: [36, padBottom],
+    if (!m || !route || route.line.length < 2) return;
+    const bounds = new maplibregl.LngLatBounds();
+    for (const [lat, lng] of route.line) bounds.extend([lng, lat]);
+    m.fitBounds(bounds, {
+      padding: { top: padTop, bottom: padBottom, left: 36, right: 36 },
       maxZoom: 16,
+      bearing: 0,
+      pitch: 0,
+      duration: animate ? 600 : 0,
     });
   };
 
   useEffect(() => {
-    if (mode === "fit") fitRoute();
+    if (mode === "fit") fitRoute(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, mode]);
 
   const recenter = () => {
-    const m = map.current!;
+    const m = map.current;
+    if (!m) return;
     setPaused(false);
-    if (mode === "fit") fitRoute();
-    else if (mode === "follow" && car) m.setView(ll(car.pos), 16);
-    else m.setView(ll(user ?? FALLBACK_ORIGIN), 15);
+    if (mode === "fit") fitRoute(true);
+    else if (mode === "explore") {
+      m.easeTo({ center: lngLat(user ?? FALLBACK_ORIGIN), zoom: 15, bearing: 0, pitch: 0 });
+    }
+    // "follow" picks up again on the next car update.
   };
 
   return (
@@ -237,6 +415,9 @@ export function RealMap({
           className={`real-map-canvas ${light ? "is-light" : ""}`}
           style={{ ["--map-filter" as string]: toneFilter(tone) }}
         />
+        {failed && (
+          <div className="real-map-failed">This browser can't show the map (WebGL is off).</div>
+        )}
         <div className="map-fade" />
       </div>
       {paused && (
