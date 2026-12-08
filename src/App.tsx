@@ -48,7 +48,7 @@ type Trip = {
   usual?: Route | null;
   detour?: boolean;
 };
-type RerouteReason = "missed" | "closed" | "off-route";
+type RerouteReason = "missed" | "closed" | "off-route" | "live";
 type Reroute =
   // Driving the wrong way along `path` (a real road) after missing a turn.
   | { phase: "drift"; reason: RerouteReason; path: Route; start: number; duration: number }
@@ -880,13 +880,17 @@ function NavigationScreen({
                     ? "Missed turn"
                     : rerouting === "closed"
                       ? "Construction"
-                      : "Off route",
-                instruction: "Rerouting…",
+                      : rerouting === "live"
+                        ? "Using live GPS"
+                        : "Off route",
+                instruction: rerouting === "live" ? "Updating route…" : "Rerouting…",
                 maneuver: "reroute",
                 street:
                   rerouting === "closed"
                     ? `Finding a way around to ${place.name}`
-                    : `Finding a new way to ${place.name}`,
+                    : rerouting === "live"
+                      ? "Finding the route from your location"
+                      : `Finding a new way to ${place.name}`,
               }
             : nextStep(place, route, traveled, progress, roadWorkStep)
         }
@@ -1178,7 +1182,10 @@ export default function App() {
   let traveled = 0;
   if (route) {
     if (driveMode === "live" && loc.position) {
-      liveBest.current = Math.max(liveBest.current, metersAlong(route, loc.position));
+      // Only count progress while you're actually on the route (not off to the side).
+      if (distanceFromRoute(route, loc.position) <= 50) {
+        liveBest.current = Math.max(liveBest.current, metersAlong(route, loc.position));
+      }
       traveled = liveBest.current;
     } else {
       traveled = Math.min(simMeters, route.meters);
@@ -1300,6 +1307,27 @@ export default function App() {
   }, [reroute]);
 
 
+  // Just switched to live GPS: use the route from where you really are.
+  const liveSynced = useRef(false);
+  useEffect(() => {
+    if (screen !== "navigation" || driveMode !== "live" || liveSynced.current) return;
+    if (!route || !loc.position || reroute) return;
+    liveSynced.current = true;
+    offRouteCount.current = 0;
+    if (distanceFromRoute(route, loc.position) > 50) {
+      // You're not on this route (it was planned for the simulated car): get a new one.
+      setReroute({
+        phase: "fetch",
+        reason: "live",
+        pos: loc.position,
+        bearing: loc.heading ?? pointAlong(route, traveled).bearing,
+      });
+    } else {
+      // You're on it: pick up the directions from your real spot.
+      liveBest.current = metersAlong(route, loc.position);
+    }
+  }, [screen, driveMode, route, loc.position, reroute]);
+
   // Live GPS: if you're well off the route for a few updates, reroute from where you are.
   useEffect(() => {
     if (screen !== "navigation" || driveMode !== "live" || !route || reroute || !loc.position) return;
@@ -1328,7 +1356,9 @@ export default function App() {
     );
     const avoid = reroute.avoid;
     const startBearing =
-      reroute.reason === "off-route" && !loc.heading ? undefined : reroute.bearing;
+      (reroute.reason === "off-route" || reroute.reason === "live") && !loc.heading
+        ? undefined
+        : reroute.bearing;
     const strip = ({ alternatives: _alts, ...route }: Route): Route => route;
     const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -1486,7 +1516,8 @@ export default function App() {
       shown.current.theme = true;
       setPrompt("theme");
     }
-    if (progress >= 0.995 || nearEnd) {
+    // Live GPS only "arrives" when you're really at the destination.
+    if ((driveMode === "sim" && progress >= 0.995) || nearEnd) {
       setPrompt(null);
       setScreen("arrival");
     }
@@ -1501,6 +1532,7 @@ export default function App() {
   const startDrive = () => {
     setSimMeters(0);
     simSpeed.current = 0;
+    liveSynced.current = false;
     liveBest.current = 0;
     shown.current = { offline: false, theme: false, ...randomPrompts() };
     setSignalLost(false);
@@ -1565,8 +1597,20 @@ export default function App() {
             driveMode={driveMode}
             loc={loc}
             onDriveMode={(mode) => {
-              liveBest.current = traveled;
-              if (mode === "sim") setSimMeters(traveled);
+              if (mode === "sim") {
+                // Carry on simulating from wherever you were on the route.
+                setSimMeters(traveled);
+                simSpeed.current = 8;
+              } else {
+                // Live GPS: forget the simulated progress and demo-only events;
+                // the route is checked against your real location below.
+                liveBest.current = 0;
+                liveSynced.current = false;
+                setPlannedMiss(null);
+                setClosure(null);
+                setDemoPaused(false);
+              }
+              setReroute(null);
               setDriveMode(mode);
             }}
             prompt={prompt}
