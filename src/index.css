@@ -2128,3 +2128,40 @@
   font-size: var(--font-size-micro);
   text-align: center;
 }
+
+/* Compass: shows when the map is turned; tap to face north again. */
+.compass-button {
+  position: absolute;
+  z-index: 5;
+  right: var(--space-4);
+  width: var(--tap-target);
+  height: var(--tap-target);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--theme-border);
+  border-radius: 50%;
+  background: var(--theme-surface);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+}
+
+.compass-button svg {
+  width: 34px;
+  height: 34px;
+  transition: transform 0.1s linear;
+}
+
+.compass-letter {
+  fill: var(--theme-text);
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.compass-north {
+  fill: var(--color-safety);
+}
+
+.compass-south {
+  fill: var(--theme-text-muted);
+}
+

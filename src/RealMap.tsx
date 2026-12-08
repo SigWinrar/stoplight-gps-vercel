@@ -225,6 +225,7 @@ export function RealMap({
   // True once the map style has loaded (MapLibre's own check also waits for our route data).
   const styleReady = useRef(false);
   const [paused, setPaused] = useState(false);
+  const [bearing, setBearing] = useState(0);
   const [failed, setFailed] = useState(false);
   const [provider, setProvider] = useState<Provider>(
     CARTO_KEY && !cartoRefused ? "carto" : "free",
@@ -477,8 +478,9 @@ export function RealMap({
         center: lngLat(user ?? FALLBACK_ORIGIN),
         zoom: 14,
         attributionControl: { compact: true },
+        // Turn the map: two fingers on a phone, right-click or Ctrl + drag on a computer.
         pitchWithRotate: false,
-        dragRotate: false,
+        dragRotate: true,
         touchPitch: false,
         maxPitch: 70,
         fadeDuration: 150,
@@ -487,7 +489,7 @@ export function RealMap({
       setFailed(true); // e.g. the browser has no WebGL
       return;
     }
-    m.touchZoomRotate.disableRotation();
+    m.on("rotate", () => setBearing(m.getBearing()));
     map.current = m;
 
     m.on("dragstart", () => setPaused(true));
@@ -541,6 +543,21 @@ export function RealMap({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // You can turn the map while looking around; while driving it turns with the car.
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    if (mode === "follow") {
+      m.dragRotate.disable();
+      m.touchZoomRotate.disableRotation();
+      m.keyboard.disableRotation();
+    } else {
+      m.dragRotate.enable();
+      m.touchZoomRotate.enableRotation();
+      m.keyboard.enableRotation();
+    }
+  }, [mode]);
 
   // Switch between the night and day map styles (or to the backup provider).
   const firstStyle = useRef(styleUrl);
@@ -704,6 +721,20 @@ export function RealMap({
       {paused && (
         <button className="recenter-button" style={{ top: recenterTop }} onClick={recenter}>
           Recenter
+        </button>
+      )}
+      {mode !== "follow" && Math.abs(bearing) > 1 && (
+        <button
+          className="compass-button"
+          style={{ top: recenterTop }}
+          aria-label="Turn the map back to north"
+          onClick={() => map.current?.easeTo({ bearing: 0, duration: 400 })}
+        >
+          <svg viewBox="0 0 32 32" aria-hidden="true" style={{ transform: `rotate(${-bearing}deg)` }}>
+            <text x="16" y="7.5" textAnchor="middle" className="compass-letter">N</text>
+            <path className="compass-north" d="M16 9 19 17h-6Z" />
+            <path className="compass-south" d="M16 25 13 17h6Z" />
+          </svg>
         </button>
       )}
     </>
