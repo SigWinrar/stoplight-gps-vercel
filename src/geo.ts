@@ -329,9 +329,8 @@ export async function getRoute(
   options: { alternatives?: boolean } = {},
 ): Promise<Route> {
   const alternatives = Boolean(options.alternatives);
-  // Ask for speed limits too; if the server won't give them, ask again without.
-  let response = await fetchRoute(from, to, true, alternatives, signal);
-  if (!response.ok) response = await fetchRoute(from, to, false, alternatives, signal);
+  // (The free OSRM server has no speed limits; those come from useSpeedLimit below.)
+  const response = await fetchRoute(from, to, false, alternatives, signal);
   if (!response.ok) throw new Error(`Routing failed (${response.status})`);
   const data = await response.json();
   if (!data.routes?.length) throw new Error("No route found");
@@ -491,4 +490,117 @@ export function bearing(a: LatLng, b: LatLng) {
     Math.cos(a.lat * rad) * Math.sin(b.lat * rad) -
     Math.sin(a.lat * rad) * Math.cos(b.lat * rad) * Math.cos((b.lng - a.lng) * rad);
   return (Math.atan2(y, x) / rad + 360) % 360;
+}
+
+// ---------------------------------------------------------------------------
+// Speed limits (OpenStreetMap, through the free Overpass service)
+
+/** Typical US limits by kind of road, used only in simulated drives when a road has no tag. */
+const TYPICAL_MPH: Record<string, number> = {
+  motorway: 65,
+  motorway_link: 35,
+  trunk: 55,
+  trunk_link: 35,
+  primary: 45,
+  primary_link: 30,
+  secondary: 40,
+  secondary_link: 30,
+  tertiary: 35,
+  tertiary_link: 25,
+  unclassified: 30,
+  residential: 25,
+  living_street: 15,
+  service: 15,
+};
+
+/** "35 mph" -> 35, "50" (km/h) -> 30, anything odd -> null. */
+function parseMaxspeed(tag?: string): number | null {
+  if (!tag) return null;
+  const match = /^(\d+(?:\.\d+)?)\s*(mph)?/i.exec(tag.trim());
+  if (!match) return null;
+  const value = Number(match[1]);
+  const mph = match[2] ? value : value / 1.609344;
+  return Math.round(mph / 5) * 5 || null;
+}
+
+type OverpassWay = { tags?: Record<string, string> };
+
+const ROAD_TYPES =
+  "motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service";
+
+async function lookUpSpeedLimit(
+  pos: LatLng,
+  street: string,
+  allowTypical: boolean,
+  signal: AbortSignal,
+): Promise<number | null> {
+  const query =
+    `[out:json][timeout:10];` +
+    `way(around:25,${pos.lat.toFixed(6)},${pos.lng.toFixed(6)})[highway~"^(${ROAD_TYPES})$"];` +
+    `out tags;`;
+  const response = await fetch("https://overpass-api.de/api/interpreter", {
+    method: "POST",
+    body: new URLSearchParams({ data: query }),
+    signal,
+  });
+  if (!response.ok) return null;
+  const ways: OverpassWay[] = (await response.json()).elements ?? [];
+  if (!ways.length) return null;
+  // Prefer the road with the same name as the one we're driving on.
+  const name = street.toLowerCase();
+  const sameRoad = ways.filter((way) => {
+    const tags = way.tags ?? {};
+    return [tags.name, tags.ref].some((value) => value && name && value.toLowerCase().includes(name));
+  });
+  const candidates = sameRoad.length ? sameRoad : ways;
+  for (const way of candidates) {
+    const mph = parseMaxspeed(way.tags?.maxspeed);
+    if (mph) return mph;
+  }
+  if (!allowTypical) return null;
+  return TYPICAL_MPH[candidates[0].tags?.highway ?? ""] ?? null;
+}
+
+/**
+ * The speed limit where you are now. Looks it up again every ~200 m or when the
+ * street changes. `allowTypical` (simulated drives only): if the road has no
+ * posted limit in OpenStreetMap, show the usual US limit for that kind of road.
+ */
+export function useSpeedLimit(
+  pos: LatLng | null,
+  street: string,
+  enabled: boolean,
+  allowTypical: boolean,
+) {
+  const [mph, setMph] = useState<number | null>(null);
+  const last = useRef<{ pos: LatLng; street: string; at: number } | null>(null);
+  const controller = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!enabled) {
+      setMph(null);
+      last.current = null;
+      return;
+    }
+    if (!pos) return;
+    const prev = last.current;
+    const moved = prev ? haversine(prev.pos, pos) : Infinity;
+    const changedStreet = prev ? prev.street !== street : true;
+    const waited = prev ? Date.now() - prev.at : Infinity;
+    if (waited < 2500 || (moved < 200 && !changedStreet)) return;
+    last.current = { pos, street, at: Date.now() };
+    controller.current?.abort();
+    const request = new AbortController();
+    controller.current = request;
+    lookUpSpeedLimit(pos, street, allowTypical, request.signal)
+      .then((found) => {
+        if (!request.signal.aborted) setMph(found);
+      })
+      .catch(() => {
+        // Lookup unavailable: just hide the sign.
+      });
+  }, [pos?.lat, pos?.lng, street, enabled, allowTypical]);
+
+  useEffect(() => () => controller.current?.abort(), []);
+  return mph;
 }

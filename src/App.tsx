@@ -25,7 +25,7 @@ import {
   moveAlong,
   pointAlong,
   searchPlaces,
-  speedLimitAt,
+  useSpeedLimit,
   straightRoute,
   toMiles,
   useLocation,
@@ -679,7 +679,19 @@ function NavigationScreen({
     setDemoSheetState(open);
     onDemoSheet(open); // pause the simulated drive while choosing
   };
-  const speedLimit = route ? speedLimitAt(route, traveled) : null;
+  // The street you're on now (the step you're driving along).
+  const currentStreet = (() => {
+    if (!route?.real) return "";
+    let i = 0;
+    while (i + 1 < route.steps.length && route.steps[i + 1].at <= traveled) i += 1;
+    return route.steps[i].street;
+  })();
+  const speedLimit = useSpeedLimit(
+    car?.pos ?? null,
+    currentStreet,
+    !!route?.real && !rerouting,
+    driveMode === "sim",
+  );
   // Move the camera in when a real turn is close (not for "continue straight").
   const turnAhead = route?.real ? upcoming(route, traveled) : null;
   const closeTurn =
