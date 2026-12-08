@@ -52,7 +52,15 @@ type RerouteReason = "missed" | "closed" | "off-route";
 type Reroute =
   // Driving the wrong way along `path` (a real road) after missing a turn.
   | { phase: "drift"; reason: RerouteReason; path: Route; start: number; duration: number }
-  | { phase: "fetch"; reason: RerouteReason; pos: LatLng; bearing: number; avoid?: LatLng };
+  | {
+      phase: "fetch";
+      reason: RerouteReason;
+      pos: LatLng;
+      bearing: number;
+      /** Road closure to stay away from, and the direction that road runs there. */
+      avoid?: LatLng;
+      avoidBearing?: number;
+    };
 /** A turn the demo car is going to miss, and the road it will take instead. */
 type PlannedMiss = { at: number; path: Route | null };
 type Loc = ReturnType<typeof useLocation>;
@@ -1286,23 +1294,56 @@ export default function App() {
       window.setTimeout(resolve, reroute.reason === "closed" ? 1800 : 900),
     );
     const avoid = reroute.avoid;
+    const startBearing =
+      reroute.reason === "off-route" && !loc.heading ? undefined : reroute.bearing;
+    const strip = ({ alternatives: _alts, ...route }: Route): Route => route;
+    const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+    /** A new route that really goes around the closure (not through it). */
+    const findDetour = async (): Promise<Route> => {
+      const CLEAR = 50; // meters the new route must stay away from the closure
+      const first = await getRoute(reroute.pos, to, controller.signal, {
+        alternatives: true,
+        startBearing,
+      });
+      const options = [strip(first), ...(first.alternatives ?? [])];
+      const clear = options.filter((option) => distanceFromRoute(option, avoid!) >= CLEAR);
+      if (clear.length) return clear.reduce((a, b) => (b.seconds < a.seconds ? b : a));
+
+      // No ready-made way around: go via a side street to the left or right of the closure.
+      const roadBearing = reroute.avoidBearing ?? reroute.bearing;
+      let fallback = options[0];
+      for (const out of [350, 700]) {
+        const detours: Route[] = [];
+        for (const side of [-90, 90]) {
+          await pause(400); // be gentle with the free routing server
+          const via = moveAlong(avoid!, roadBearing + side, out);
+          try {
+            const detour = strip(
+              await getRoute(reroute.pos, to, controller.signal, { via: [via], startBearing }),
+            );
+            if (distanceFromRoute(detour, avoid!) >= CLEAR) detours.push(detour);
+            else if (distanceFromRoute(detour, avoid!) > distanceFromRoute(fallback, avoid!)) {
+              fallback = detour;
+            }
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+          }
+        }
+        if (detours.length) return detours.reduce((a, b) => (b.seconds < a.seconds ? b : a));
+      }
+      return fallback;
+    };
+
     Promise.all([
-      getRoute(reroute.pos, to, controller.signal, {
-        alternatives: Boolean(avoid),
-        // Keep going the way the car is facing (live GPS without a heading: any way).
-        startBearing: reroute.reason === "off-route" && !loc.heading ? undefined : reroute.bearing,
-      }).catch(() => straightRoute(reroute.pos, to)),
+      (avoid
+        ? findDetour()
+        : getRoute(reroute.pos, to, controller.signal, { startBearing }).then(strip)
+      ).catch(() => straightRoute(reroute.pos, to)),
       minimum,
     ]).then(([found]) => {
       if (controller.signal.aborted) return;
-      const { alternatives, ...first } = found as Route;
-      // Road closed: take whichever way stays farthest from the closure.
-      const options = [first, ...(alternatives ?? [])];
-      const fresh = avoid
-        ? options.reduce((best, option) =>
-            distanceFromRoute(option, avoid) > distanceFromRoute(best, avoid) ? option : best,
-          )
-        : first;
+      const fresh = found as Route;
       setTrip({ placeId: place.id, route: fresh, from: trip?.from ?? "fallback" });
       setElapsed(0);
       liveBest.current = 0;
@@ -1451,14 +1492,15 @@ export default function App() {
                 if (step !== null) planMissedTurn(step);
               } else {
                 // Construction a little way ahead on the route: stop and find a way around.
-                const blocked = pointAlong(route, Math.min(traveled + 250, route.meters * 0.95)).pos;
-                setClosure(blocked);
+                const closedAt = pointAlong(route, Math.min(traveled + 250, route.meters * 0.95));
+                setClosure(closedAt.pos);
                 setReroute({
                   phase: "fetch",
                   reason,
                   pos: car.pos,
                   bearing: car.bearing,
-                  avoid: blocked,
+                  avoid: closedAt.pos,
+                  avoidBearing: closedAt.bearing,
                 });
               }
             }}

@@ -365,15 +365,21 @@ async function fetchRoute(
   alternatives: boolean,
   signal?: AbortSignal,
   startBearing?: number,
+  via: LatLng[] = [],
 ) {
+  const points = [from, ...via, to];
   const url =
     `https://router.project-osrm.org/route/v1/driving/` +
-    `${from.lng},${from.lat};${to.lng},${to.lat}` +
+    points.map((p) => `${p.lng},${p.lat}`).join(";") +
     `?overview=full&geometries=geojson&steps=true` +
     (withSpeeds ? "&annotations=maxspeed" : "") +
-    (alternatives ? "&alternatives=true" : "") +
+    (alternatives && !via.length ? "&alternatives=true" : "") +
+    // Through a via point: no U-turns there (a detour should keep moving forward).
+    (via.length ? "&continue_straight=true" : "") +
     // Start off in the direction you're already heading (no instant U-turn).
-    (startBearing !== undefined ? `&bearings=${Math.round((startBearing + 360) % 360)},60;` : "");
+    (startBearing !== undefined
+      ? `&bearings=${Math.round((startBearing + 360) % 360)},60${";".repeat(points.length - 1)}`
+      : "");
   return fetch(url, { signal });
 }
 
@@ -382,14 +388,14 @@ export async function getRoute(
   from: LatLng,
   to: LatLng,
   signal?: AbortSignal,
-  options: { alternatives?: boolean; startBearing?: number } = {},
+  options: { alternatives?: boolean; startBearing?: number; via?: LatLng[] } = {},
 ): Promise<Route> {
   const alternatives = Boolean(options.alternatives);
   // (The free OSRM server has no speed limits; those come from useSpeedLimit below.)
-  let response = await fetchRoute(from, to, false, alternatives, signal, options.startBearing);
+  let response = await fetchRoute(from, to, false, alternatives, signal, options.startBearing, options.via);
   // If no road leaves in that direction, ask again without it.
   if (!response.ok && options.startBearing !== undefined) {
-    response = await fetchRoute(from, to, false, alternatives, signal);
+    response = await fetchRoute(from, to, false, alternatives, signal, undefined, options.via);
   }
   if (!response.ok) throw new Error(`Routing failed (${response.status})`);
   const data = await response.json();
@@ -407,7 +413,17 @@ function parseRoute(best: any): Route {
 
   const steps: RouteStep[] = [];
   let distanceSoFar = 0;
-  for (const step of best.legs[0].steps as OsrmStep[]) {
+  // A route through a via point comes in several legs: join them, without the
+  // "arrive" / "depart" at the via point in between.
+  const legs = best.legs as { steps: OsrmStep[] }[];
+  const allSteps = legs.flatMap((leg, legIndex) =>
+    leg.steps.filter(
+      (step) =>
+        !(step.maneuver.type === "arrive" && legIndex < legs.length - 1) &&
+        !(step.maneuver.type === "depart" && legIndex > 0),
+    ),
+  );
+  for (const step of allSteps) {
     const exitNumber = step.exits?.split(";")[0];
     const ramp = step.maneuver.type === "off ramp" || step.maneuver.type === "on ramp";
     const toward = cleanToward(step.destinations);
