@@ -12,6 +12,8 @@ import {
   TurnBanner,
 } from "./components";
 import { places, type Place } from "./data";
+import { HomeMap } from "./HomeMap";
+import { HomeColorSheet, homeStyle, useHomeColors } from "./homeColors";
 
 type Screen = "home" | "search" | "preview" | "navigation" | "arrival";
 type Theme = "true-black" | "amber" | "low-blue";
@@ -60,30 +62,24 @@ function BackButton({ label, onClick }: { label: string; onClick: () => void }) 
 function HomeScreen({
   onSearch,
   onPlace,
+  onColors,
 }: {
+  onColors: () => void;
   onSearch: () => void;
   onPlace: (place: Place) => void;
 }) {
-  const params = new URLSearchParams(window.location.search);
-  const forcedTime = params.get("time");
-  const hour = forcedTime
-    ? Number(forcedTime.split(":")[0])
-    : new Date().getHours();
-  const isFiveOverride = forcedTime === "17:00";
   const chips: { label: string; placeId: string; tone: "green" | "yellow" | "red" }[] = [
-    { label: "it's 5:00 work", placeId: "work", tone: "green" },
+    { label: "Head home?", placeId: "work", tone: "green" },
+    { label: "Pickup at 3:30", placeId: "gym", tone: "yellow" },
   ];
 
-  if (hour >= 15 && hour < 19 && !isFiveOverride) {
-    chips.push({ label: "Gym soon?", placeId: "gym", tone: "yellow" });
-  }
   if (FUEL_LEVEL < 25) {
-    chips.push({ label: "Low on gas?", placeId: "gas", tone: "red" });
+    chips.push({ label: "Gas low · 15 mi left", placeId: "gas", tone: "red" });
   }
 
   return (
     <main className="home-screen">
-      <div className="home-map"><MinimalMap /></div>
+      <div className="home-map"><HomeMap /></div>
       <div className="home-brand">
         <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
         <div>
@@ -91,6 +87,10 @@ function HomeScreen({
           <div className="brand-tagline">Get going. Keep going.</div>
         </div>
       </div>
+      <button className="colors-button" onClick={onColors} aria-label="Change Home Screen colors">
+        <span aria-hidden="true" />
+        Colors
+      </button>
       <section className="home-actions" aria-label="Choose a destination">
         <div className="section-label">READY WHEN YOU ARE</div>
         <div className="suggestion-list">
@@ -166,10 +166,12 @@ function SearchScreen({
 
 function RoutePreview({
   place,
+  backLabel,
   onBack,
   onGo,
 }: {
   place: Place;
+  backLabel: string;
   onBack: () => void;
   onGo: () => void;
 }) {
@@ -177,7 +179,7 @@ function RoutePreview({
     <main className="preview-screen">
       <div className="preview-map"><MinimalMap route destination={place.name} /></div>
       <div className="preview-heading">
-        <BackButton label="Back to Search" onClick={onBack} />
+        <BackButton label={backLabel} onClick={onBack} />
         <div>
           <span className="section-label">ROUTE TO</span>
           <strong>{place.name}</strong>
@@ -281,7 +283,9 @@ function NavigationScreen({
   prompt,
   onPromptDone,
   onTryTheme,
+  onEnd,
 }: {
+  onEnd: () => void;
   place: Place;
   elapsed: number;
   prompt: DiscoveryPrompt;
@@ -329,6 +333,21 @@ function NavigationScreen({
         </div>
       )}
       <div className="drive-progress-label">{Math.round(progress * 100)}% of trip</div>
+      <button
+        className="drive-progress-label"
+        style={{
+          left: "var(--space-4)",
+          right: "auto",
+          padding: "0 var(--space-5)",
+          border: 0,
+          background: "var(--color-safety)",
+          color: "#fff",
+          cursor: "pointer",
+        }}
+        onClick={onEnd}
+      >
+        End trip
+      </button>
       <TripBar
         arrival={arrival}
         minutes={remainingMinutes}
@@ -389,10 +408,13 @@ export default function App() {
   const [place, setPlace] = useState<Place>(
     places.find((item) => item.id === (safetyDemo ? "work" : "balboa"))!,
   );
+  const [previewFrom, setPreviewFrom] = useState<"home" | "search">("home");
   const [theme, setTheme] = useState<Theme>("true-black");
   const [elapsed, setElapsed] = useState(safetyDemo ? 18_000 : 0);
   const [prompt, setPrompt] = useState<DiscoveryPrompt>(null);
   const [themeSheet, setThemeSheet] = useState(false);
+  const [homeColors, setHomeColors] = useHomeColors();
+  const [colorSheet, setColorSheet] = useState(false);
   const [safety, setSafety] = useState<SafetyState>("closed");
   const shown = useRef({ offline: false, theme: false });
 
@@ -432,6 +454,7 @@ export default function App() {
 
   const choosePlace = (nextPlace: Place) => {
     setPlace(nextPlace);
+    setPreviewFrom(screen === "search" ? "search" : "home");
     setScreen("preview");
   };
 
@@ -451,16 +474,28 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <div className={`phone theme-${theme}`}>
+      <div
+        className={`phone theme-${theme}`}
+        style={screen === "home" ? homeStyle(homeColors) : undefined}
+      >
         <StatusBar />
         {screen === "home" && (
-          <HomeScreen onSearch={() => setScreen("search")} onPlace={choosePlace} />
+          <HomeScreen
+            onSearch={() => setScreen("search")}
+            onPlace={choosePlace}
+            onColors={() => setColorSheet(true)}
+          />
         )}
         {screen === "search" && (
           <SearchScreen onBack={() => setScreen("home")} onPlace={choosePlace} />
         )}
         {screen === "preview" && (
-          <RoutePreview place={place} onBack={() => setScreen("search")} onGo={startDrive} />
+          <RoutePreview
+            place={place}
+            backLabel={previewFrom === "home" ? "Back to Home" : "Back to Search"}
+            onBack={() => setScreen(previewFrom)}
+            onGo={startDrive}
+          />
         )}
         {screen === "navigation" && (
           <NavigationScreen
@@ -469,6 +504,7 @@ export default function App() {
             prompt={prompt}
             onPromptDone={() => setPrompt(null)}
             onTryTheme={() => setThemeSheet(true)}
+            onEnd={returnHome}
           />
         )}
         {screen === "arrival" && <ArrivalScreen place={place} onDone={returnHome} />}
@@ -483,6 +519,13 @@ export default function App() {
               setThemeSheet(false);
               setPrompt(null);
             }}
+          />
+        )}
+        {colorSheet && (
+          <HomeColorSheet
+            colors={homeColors}
+            onChange={setHomeColors}
+            onClose={() => setColorSheet(false)}
           />
         )}
         {safety !== "closed" && (

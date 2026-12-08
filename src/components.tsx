@@ -3,7 +3,15 @@ import type { Place, TurnStep } from "./data";
 
 type IconName = "search" | "close" | "pin" | "turn";
 
-function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
+function Icon({
+  name,
+  size = 24,
+  mirrored = false,
+}: {
+  name: IconName;
+  size?: number;
+  mirrored?: boolean;
+}) {
   const paths = {
     search: (
       <>
@@ -38,6 +46,7 @@ function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
       height={size}
       viewBox="0 0 24 24"
       aria-hidden="true"
+      style={mirrored ? { transform: "scaleX(-1)" } : undefined}
     >
       {paths[name]}
     </svg>
@@ -146,7 +155,7 @@ export function TurnBanner({ step }: { step: TurnStep }) {
       )}
       <div className="turn-guidance">
         <div className="turn-icon">
-          <Icon name="turn" size={38} />
+          <Icon name="turn" size={38} mirrored={/\bleft\b/i.test(step.instruction)} />
         </div>
         <div className="turn-copy">
           <span>{step.distance}</span>
