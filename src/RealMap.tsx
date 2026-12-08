@@ -34,7 +34,7 @@ type Props = {
  * nicer dark map style. Leave it empty to use OpenStreetMap's own map tiles,
  * which need no key and are darkened here with a CSS filter at night.
  */
-const CARTO_KEY = "";
+const CARTO_KEY = "cb1_5muy_1_474ded64c8efe82e5edb42da";
 
 const OSM_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const OSM_ATTRIBUTION =
