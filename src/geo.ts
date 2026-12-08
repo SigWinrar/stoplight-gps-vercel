@@ -523,84 +523,151 @@ function parseMaxspeed(tag?: string): number | null {
   return Math.round(mph / 5) * 5 || null;
 }
 
-type OverpassWay = { tags?: Record<string, string> };
+/** A guess from the street name alone, for simulated drives when nothing better is known. */
+function guessFromName(street: string): number {
+  if (/(^|\b)(I|US|CA|SR)-?\d|Interstate|Freeway|Fwy|Highway|Hwy/i.test(street)) return 65;
+  if (/Boulevard|Blvd|Parkway|Pkwy|Expressway/i.test(street)) return 45;
+  if (/\b(Road|Rd|Avenue|Ave|Drive|Dr)\b/i.test(street)) return 35;
+  return 25;
+}
+
+const ABBREVIATIONS: Record<string, string> = {
+  st: "street",
+  ave: "avenue",
+  blvd: "boulevard",
+  rd: "road",
+  dr: "drive",
+  ln: "lane",
+  pkwy: "parkway",
+  hwy: "highway",
+  fwy: "freeway",
+  ct: "court",
+  pl: "place",
+  n: "north",
+  s: "south",
+  e: "east",
+  w: "west",
+};
+const normalizeName = (name = "") =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => ABBREVIATIONS[word] ?? word)
+    .join(" ");
+
+type OverpassWay = { tags?: Record<string, string>; geometry?: { lat: number; lon: number }[] };
 
 const ROAD_TYPES =
   "motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service";
 
-async function lookUpSpeedLimit(
-  pos: LatLng,
-  street: string,
-  allowTypical: boolean,
-  signal: AbortSignal,
-): Promise<number | null> {
-  const query =
-    `[out:json][timeout:10];` +
-    `way(around:25,${pos.lat.toFixed(6)},${pos.lng.toFixed(6)})[highway~"^(${ROAD_TYPES})$"];` +
-    `out tags;`;
-  const response = await fetch("https://overpass-api.de/api/interpreter", {
-    method: "POST",
-    body: new URLSearchParams({ data: query }),
-    signal,
-  });
-  if (!response.ok) return null;
-  const ways: OverpassWay[] = (await response.json()).elements ?? [];
-  if (!ways.length) return null;
-  // Prefer the road with the same name as the one we're driving on.
-  const name = street.toLowerCase();
-  const sameRoad = ways.filter((way) => {
-    const tags = way.tags ?? {};
-    return [tags.name, tags.ref].some((value) => value && name && value.toLowerCase().includes(name));
-  });
-  const candidates = sameRoad.length ? sameRoad : ways;
-  for (const way of candidates) {
-    const mph = parseMaxspeed(way.tags?.maxspeed);
-    if (mph) return mph;
+const OVERPASS_SERVERS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+];
+
+/** Speed limits along a whole route: one value per `every` meters. */
+export type SpeedProfile = { every: number; posted: (number | null)[]; typical: (number | null)[] };
+
+/** Meters from `p` to the nearest point of a road's shape. */
+function distanceToWay(p: LatLng, way: OverpassWay) {
+  const points = way.geometry ?? [];
+  let best = Infinity;
+  const cosLat = Math.cos((p.lat * Math.PI) / 180);
+  for (let i = 1; i < points.length; i += 1) {
+    const ax = points[i - 1].lon * cosLat, ay = points[i - 1].lat;
+    const dx = points[i].lon * cosLat - ax, dy = points[i].lat - ay;
+    const px = p.lng * cosLat, py = p.lat;
+    const len2 = dx * dx + dy * dy || 1e-12;
+    const t = Math.max(0, Math.min(((px - ax) * dx + (py - ay) * dy) / len2, 1));
+    best = Math.min(best, Math.hypot(px - (ax + dx * t), py - (ay + dy * t)) * 111_320);
   }
-  if (!allowTypical) return null;
-  return TYPICAL_MPH[candidates[0].tags?.highway ?? ""] ?? null;
+  return best;
 }
 
 /**
- * The speed limit where you are now. Looks it up again every ~200 m or when the
- * street changes. `allowTypical` (simulated drives only): if the road has no
- * posted limit in OpenStreetMap, show the usual US limit for that kind of road.
+ * One lookup for the whole route (OpenStreetMap roads along it, through the free
+ * Overpass service), then each stretch of the route gets the limit of the road it's on.
  */
-export function useSpeedLimit(
-  pos: LatLng | null,
-  street: string,
-  enabled: boolean,
-  allowTypical: boolean,
-) {
-  const [mph, setMph] = useState<number | null>(null);
-  const last = useRef<{ pos: LatLng; street: string; at: number } | null>(null);
-  const controller = useRef<AbortController | null>(null);
+export async function speedProfileForRoute(route: Route, signal: AbortSignal): Promise<SpeedProfile> {
+  // The route's shape, thinned out to keep the request small.
+  const stride = Math.max(1, Math.ceil(route.line.length / 120));
+  const shape = route.line
+    .filter((_, i) => i % stride === 0 || i === route.line.length - 1)
+    .map(([lat, lng]) => `${lat.toFixed(5)},${lng.toFixed(5)}`)
+    .join(",");
+  const query = `[out:json][timeout:25];way(around:20,${shape})[highway~"^(${ROAD_TYPES})$"];out tags geom;`;
+
+  let ways: OverpassWay[] | null = null;
+  for (const server of OVERPASS_SERVERS) {
+    try {
+      const response = await fetch(server, {
+        method: "POST",
+        body: new URLSearchParams({ data: query }),
+        signal,
+      });
+      if (response.ok) {
+        ways = (await response.json()).elements ?? [];
+        break;
+      }
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+  }
+  if (!ways) throw new Error("Speed limit lookup unavailable");
+
+  const every = Math.max(40, route.meters / 400);
+  const posted: (number | null)[] = [];
+  const typical: (number | null)[] = [];
+  for (let at = 0; at <= route.meters; at += every) {
+    const { pos } = pointAlong(route, at);
+    let i = 0;
+    while (i + 1 < route.steps.length && route.steps[i + 1].at <= at) i += 1;
+    const street = normalizeName(route.steps[i]?.street);
+    const near = ways
+      .map((way) => ({ way, d: distanceToWay(pos, way) }))
+      .filter((item) => item.d < 30)
+      .sort((a, b) => a.d - b.d);
+    // Prefer the road with the name of the street we're on.
+    const named = near.find(({ way }) => {
+      const names = [way.tags?.name, way.tags?.ref].map(normalizeName).filter(Boolean);
+      return street && names.some((name) => name.includes(street) || street.includes(name));
+    });
+    const road = (named ?? near[0])?.way;
+    posted.push(parseMaxspeed(road?.tags?.maxspeed));
+    typical.push(TYPICAL_MPH[road?.tags?.highway ?? ""] ?? null);
+  }
+  return { every, posted, typical };
+}
+
+/**
+ * The speed limit at `traveled` meters along the route. Real posted limits always
+ * come first. In simulated drives (`demo`), roads without a posted limit show the
+ * usual limit for that kind of road, so the demo always has a sign.
+ */
+export function useSpeedLimit(route: Route | null, traveled: number, street: string, demo: boolean) {
+  const [profile, setProfile] = useState<{ route: Route; data: SpeedProfile | null } | null>(null);
 
   useEffect(() => {
-    if (!enabled) {
-      setMph(null);
-      last.current = null;
-      return;
-    }
-    if (!pos) return;
-    const prev = last.current;
-    const moved = prev ? haversine(prev.pos, pos) : Infinity;
-    const changedStreet = prev ? prev.street !== street : true;
-    const waited = prev ? Date.now() - prev.at : Infinity;
-    if (waited < 2500 || (moved < 200 && !changedStreet)) return;
-    last.current = { pos, street, at: Date.now() };
-    controller.current?.abort();
-    const request = new AbortController();
-    controller.current = request;
-    lookUpSpeedLimit(pos, street, allowTypical, request.signal)
-      .then((found) => {
-        if (!request.signal.aborted) setMph(found);
-      })
+    if (!route?.real) return;
+    const controller = new AbortController();
+    speedProfileForRoute(route, controller.signal)
+      .then((data) => setProfile({ route, data }))
       .catch(() => {
-        // Lookup unavailable: just hide the sign.
+        if (!controller.signal.aborted) setProfile({ route, data: null });
       });
-  }, [pos?.lat, pos?.lng, street, enabled, allowTypical]);
+    return () => controller.abort();
+  }, [route]);
 
-  useEffect(() => () => controller.current?.abort(), []);
-  return mph;
+  if (!route?.real) return null;
+  const data = profile?.route === route ? profile.data : null;
+  if (data) {
+    const index = Math.min(Math.floor(traveled / data.every), data.posted.length - 1);
+    const posted = data.posted[index];
+    if (posted) return posted;
+    if (demo) return data.typical[index] ?? guessFromName(street);
+    return null;
+  }
+  return demo && street ? guessFromName(street) : null;
 }

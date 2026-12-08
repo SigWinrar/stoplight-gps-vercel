@@ -686,12 +686,7 @@ function NavigationScreen({
     while (i + 1 < route.steps.length && route.steps[i + 1].at <= traveled) i += 1;
     return route.steps[i].street;
   })();
-  const speedLimit = useSpeedLimit(
-    car?.pos ?? null,
-    currentStreet,
-    !!route?.real && !rerouting,
-    driveMode === "sim",
-  );
+  const speedLimit = useSpeedLimit(rerouting ? null : route, traveled, currentStreet, driveMode === "sim");
   // Move the camera in when a real turn is close (not for "continue straight").
   const turnAhead = route?.real ? upcoming(route, traveled) : null;
   const closeTurn =
