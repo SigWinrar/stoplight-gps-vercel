@@ -29,18 +29,34 @@ type Props = {
   recenterTop?: number;
 };
 
-const TILES = {
-  dark: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-  light: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
+/**
+ * Optional: a free CARTO basemaps key (carto.com/basemaps/apikey) gives a
+ * nicer dark map style. Leave it empty to use OpenStreetMap's own map tiles,
+ * which need no key and are darkened here with a CSS filter at night.
+ */
+const CARTO_KEY = "";
+
+const OSM_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const OSM_ATTRIBUTION =
+  '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+const CARTO_TILES = {
+  dark: `https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
+  light: `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
 };
 
+// Turns the light OpenStreetMap map into a dark one: invert, then turn the
+// colors back around so water stays blue and parks stay green.
+const DARKEN = "invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.85) saturate(0.45)";
+
 function toneFilter(tone: MapTone): string {
-  if (tone === "amber") return "sepia(1) saturate(2.2) hue-rotate(-12deg) brightness(0.85)";
-  if (tone === "low-blue") return "sepia(0.55) saturate(0.9) brightness(0.95)";
+  const base = CARTO_KEY ? "" : DARKEN;
+  if (tone === "day") return "none";
+  if (tone === "amber") return `${base} sepia(1) saturate(2.2) hue-rotate(-12deg) brightness(0.8)`;
+  if (tone === "low-blue") return `${base} sepia(0.55) saturate(0.9) brightness(0.9)`;
   if (typeof tone === "object") {
-    return `sepia(1) saturate(2.5) hue-rotate(${tone.hue - 40}deg) brightness(0.8)`;
+    return `${base} sepia(1) saturate(2.5) hue-rotate(${tone.hue - 40}deg) brightness(0.75)`;
   }
-  return "none";
+  return base || "none";
 }
 
 const ll = (p: LatLng): L.LatLngExpression => [p.lat, p.lng];
@@ -100,12 +116,12 @@ export function RealMap({
   useEffect(() => {
     const m = map.current!;
     tiles.current?.remove();
-    tiles.current = L.tileLayer(light ? TILES.light : TILES.dark, {
-      subdomains: "abcd",
-      maxZoom: 19,
-      attribution:
-        '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>',
-    }).addTo(m);
+    tiles.current = CARTO_KEY
+      ? L.tileLayer(light ? CARTO_TILES.light : CARTO_TILES.dark, {
+          maxZoom: 19,
+          attribution: `${OSM_ATTRIBUTION} © <a href="https://carto.com/attributions">CARTO</a>`,
+        }).addTo(m)
+      : L.tileLayer(OSM_TILES, { maxZoom: 19, attribution: OSM_ATTRIBUTION }).addTo(m);
   }, [light]);
 
   // Your location (blue dot). Hidden while driving: the car arrow shows it.
