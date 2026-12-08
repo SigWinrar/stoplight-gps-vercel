@@ -25,6 +25,10 @@ type Props = {
   user?: LatLng | null;
   car?: { pos: LatLng; bearing: number } | null;
   route?: Route | null;
+  /** A second route drawn faded underneath (Flow 2: the usual route with road work). */
+  otherRoute?: Route | null;
+  /** A road work marker. */
+  hazard?: LatLng | null;
   destination?: LatLng | null;
   /** Space (px) covered by cards at the top and bottom, kept clear when fitting the route. */
   padTop?: number;
@@ -87,6 +91,8 @@ function makeMarker(className: string, html: string) {
 const ROUTE_SOURCE = "sl-route";
 const ROUTE_LAYERS = ["sl-route-casing", "sl-route-line"];
 const BUILDINGS_LAYER = "sl-3d-buildings";
+const OTHER_SOURCE = "sl-other-route";
+const OTHER_LAYER = "sl-other-route-line";
 const BUILDINGS_SOURCE = "sl-buildings";
 const HILLS_SOURCE = "sl-hills";
 const HILLS_LAYER = "sl-hillshade";
@@ -125,6 +131,8 @@ export function RealMap({
   user = null,
   car = null,
   route = null,
+  otherRoute = null,
+  hazard = null,
   destination = null,
   padTop = 120,
   padBottom = 40,
@@ -138,6 +146,7 @@ export function RealMap({
     user?: maplibregl.Marker;
     car?: maplibregl.Marker;
     dest?: maplibregl.Marker;
+    hazard?: maplibregl.Marker;
   }>({});
   const centeredOnUser = useRef(false);
   const heading = useRef<number | null>(null);
@@ -154,14 +163,14 @@ export function RealMap({
   const styleUrl = STYLES[provider][light ? "day" : "night"];
 
   // Latest props, for code that runs later (after a style finishes loading).
-  const latest = useRef({ route, light, mode });
-  latest.current = { route, light, mode };
+  const latest = useRef({ route, otherRoute, light, mode });
+  latest.current = { route, otherRoute, light, mode };
 
   /** Draws the route line under the street names, and adds 3D buildings. */
   const drawOverlays = () => {
     const m = map.current;
     if (!m || !styleReady.current) return;
-    const { route: r, light: isLight } = latest.current;
+    const { route: r, otherRoute: other, light: isLight } = latest.current;
     const color =
       getComputedStyle(holder.current!).getPropertyValue("--theme-route").trim() || "#22c875";
     const firstLabel = m.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
@@ -247,6 +256,37 @@ export function RealMap({
       m.setSky(isLight ? SKY.day : SKY.night);
     } catch {
       // Older browsers: no sky, still fine.
+    }
+
+    // The other route, faded and dashed, under the main one.
+    const otherData: maplibregl.GeoJSONSourceSpecification["data"] = {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "LineString",
+        coordinates: other ? other.line.map(([lat, lng]) => [lng, lat]) : [],
+      },
+    };
+    const otherSource = m.getSource(OTHER_SOURCE) as maplibregl.GeoJSONSource | undefined;
+    if (otherSource) {
+      otherSource.setData(otherData);
+    } else {
+      m.addSource(OTHER_SOURCE, { type: "geojson", data: otherData });
+      m.addLayer(
+        {
+          id: OTHER_LAYER,
+          type: "line",
+          source: OTHER_SOURCE,
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: {
+            "line-color": isLight ? "#8a919c" : "#7b8494",
+            "line-width": 6,
+            "line-opacity": 0.75,
+            "line-dasharray": ["literal", [1.2, 1.6]],
+          },
+        },
+        firstLabel,
+      );
     }
 
     // Route line.
@@ -376,11 +416,25 @@ export function RealMap({
     map.current.setStyle(styleUrl);
   }, [styleUrl]);
 
-  // Route line (and its color, which follows the theme).
+  // Route lines (and their color, which follows the theme).
   useEffect(() => {
     drawOverlays();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route, tone]);
+  }, [route, otherRoute, tone]);
+
+  // Road work marker.
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    markers.current.hazard?.remove();
+    markers.current.hazard = undefined;
+    if (!hazard) return;
+    markers.current.hazard = new maplibregl.Marker({
+      element: makeMarker("sl-hazard", "<i>!</i>"),
+    })
+      .setLngLat(lngLat(hazard))
+      .addTo(m);
+  }, [hazard?.lat, hazard?.lng]);
 
   // Your location (blue dot). Hidden while driving: the car arrow shows it.
   useEffect(() => {
@@ -473,7 +527,7 @@ export function RealMap({
     const m = map.current;
     if (!m || !route || route.line.length < 2) return;
     const bounds = new maplibregl.LngLatBounds();
-    for (const [lat, lng] of route.line) bounds.extend([lng, lat]);
+    for (const [lat, lng] of [...route.line, ...(otherRoute?.line ?? [])]) bounds.extend([lng, lat]);
     m.fitBounds(bounds, {
       padding: { top: padTop, bottom: padBottom, left: 36, right: 36 },
       maxZoom: 16,
@@ -486,7 +540,7 @@ export function RealMap({
   useEffect(() => {
     if (mode === "fit") fitRoute(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route, mode]);
+  }, [route, otherRoute, mode]);
 
   const recenter = () => {
     const m = map.current;

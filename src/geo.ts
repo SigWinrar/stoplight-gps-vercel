@@ -231,6 +231,8 @@ export type Route = {
   steps: RouteStep[];
   /** Speed limit (mph) for each piece of `line`, or null where unknown. */
   speeds?: (number | null)[];
+  /** Other ways to get there (Flow 2's "usual route" vs. detour). */
+  alternatives?: Route[];
   /** False when the routing service couldn't be reached and this is a guess. */
   real: boolean;
 };
@@ -303,24 +305,42 @@ function cleanToward(destinations?: string) {
   return (afterColon || destinations).split(",").slice(0, 2).join(",").trim() || undefined;
 }
 
-async function fetchRoute(from: LatLng, to: LatLng, withSpeeds: boolean, signal?: AbortSignal) {
+async function fetchRoute(
+  from: LatLng,
+  to: LatLng,
+  withSpeeds: boolean,
+  alternatives: boolean,
+  signal?: AbortSignal,
+) {
   const url =
     `https://router.project-osrm.org/route/v1/driving/` +
     `${from.lng},${from.lat};${to.lng},${to.lat}` +
     `?overview=full&geometries=geojson&steps=true` +
-    (withSpeeds ? "&annotations=maxspeed" : "");
+    (withSpeeds ? "&annotations=maxspeed" : "") +
+    (alternatives ? "&alternatives=true" : "");
   return fetch(url, { signal });
 }
 
-export async function getRoute(from: LatLng, to: LatLng, signal?: AbortSignal): Promise<Route> {
+/** The fastest route. With `alternatives`, also other ways to get there (if any). */
+export async function getRoute(
+  from: LatLng,
+  to: LatLng,
+  signal?: AbortSignal,
+  options: { alternatives?: boolean } = {},
+): Promise<Route> {
+  const alternatives = Boolean(options.alternatives);
   // Ask for speed limits too; if the server won't give them, ask again without.
-  let response = await fetchRoute(from, to, true, signal);
-  if (!response.ok) response = await fetchRoute(from, to, false, signal);
+  let response = await fetchRoute(from, to, true, alternatives, signal);
+  if (!response.ok) response = await fetchRoute(from, to, false, alternatives, signal);
   if (!response.ok) throw new Error(`Routing failed (${response.status})`);
   const data = await response.json();
-  const best = data.routes?.[0];
-  if (!best) throw new Error("No route found");
+  if (!data.routes?.length) throw new Error("No route found");
+  const [first, ...others] = data.routes.map(parseRoute);
+  return others.length ? { ...first, alternatives: others } : first;
+}
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function parseRoute(best: any): Route {
   const line: [number, number][] = best.geometry.coordinates.map(
     ([lng, lat]: [number, number]) => [lat, lng],
   );
@@ -360,6 +380,38 @@ export async function getRoute(from: LatLng, to: LatLng, signal?: AbortSignal): 
     rawSpeeds && rawSpeeds.length === line.length - 1 ? rawSpeeds.map(toMph) : undefined;
 
   return { line, along, meters: best.distance, seconds: best.duration, steps, speeds, real: true };
+}
+
+/** Meters between a position and the closest point on the route line. */
+export function distanceFromRoute(route: Route, pos: LatLng) {
+  let best = Infinity;
+  const cosLat = Math.cos((pos.lat * Math.PI) / 180);
+  for (let i = 1; i < route.line.length; i += 1) {
+    const [aLat, aLng] = route.line[i - 1];
+    const [bLat, bLng] = route.line[i];
+    const ax = aLng * cosLat, ay = aLat;
+    const dx = bLng * cosLat - ax, dy = bLat - ay;
+    const px = pos.lng * cosLat, py = pos.lat;
+    const len2 = dx * dx + dy * dy || 1e-12;
+    const t = Math.max(0, Math.min(((px - ax) * dx + (py - ay) * dy) / len2, 1));
+    const closest = { lat: ay + dy * t, lng: (ax + dx * t) / cosLat };
+    best = Math.min(best, haversine(pos, closest));
+  }
+  return best;
+}
+
+/** The spot `meters` away from `from`, heading in compass direction `bearingDeg`. */
+export function moveAlong(from: LatLng, bearingDeg: number, meters: number): LatLng {
+  const R = 6371000;
+  const rad = Math.PI / 180;
+  const b = bearingDeg * rad;
+  const d = meters / R;
+  const lat1 = from.lat * rad;
+  const lng1 = from.lng * rad;
+  const lat2 = Math.asin(Math.sin(lat1) * Math.cos(d) + Math.cos(lat1) * Math.sin(d) * Math.cos(b));
+  const lng2 =
+    lng1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(lat1), Math.cos(d) - Math.sin(lat1) * Math.sin(lat2));
+  return { lat: lat2 / rad, lng: lng2 / rad };
 }
 
 /** The posted speed limit at `meters` along the route, if known. */

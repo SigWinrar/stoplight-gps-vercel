@@ -16,11 +16,13 @@ import { HomeColorSheet, homeStyle, useHomeColors } from "./homeColors";
 import {
   FALLBACK_LABEL,
   FALLBACK_ORIGIN,
+  distanceFromRoute,
   formatMiles,
   formatStepDistance,
   getRoute,
   haversine,
   metersAlong,
+  moveAlong,
   pointAlong,
   searchPlaces,
   speedLimitAt,
@@ -38,16 +40,55 @@ type Theme = "true-black" | "amber" | "low-blue";
 type DiscoveryPrompt = "offline" | "theme" | null;
 type SafetyState = "closed" | "mode" | "sent";
 type DriveMode = "sim" | "live";
-type Trip = { placeId: string; route: Route; from: "you" | "fallback" };
+type Trip = {
+  placeId: string;
+  route: Route;
+  from: "you" | "fallback";
+  /** Flow 2: the usual route, which has road work (the trip uses the detour). */
+  usual?: Route | null;
+  detour?: boolean;
+};
+type Reroute =
+  | { phase: "drift"; from: LatLng; bearing: number; start: number }
+  | { phase: "fetch"; pos: LatLng; bearing: number };
 type Loc = ReturnType<typeof useLocation>;
 
 const SIMULATION_MS = 60_000;
 const FUEL_LEVEL = 18;
 
+/**
+ * Demo flows (from the /demo page):
+ *   (none) Flow 1: navigate somewhere unfamiliar (Road Work Ahead alert on the way)
+ *   ?flow=2 Flow 2: weekday 5:00 AM commute, usual route has road work -> detour
+ *   ?flow=3 Flow 3: already driving the Flow 1 route, to test the Safety button
+ *   ?flow=reroute   Rerouting: the car misses a turn and a new route is found
+ */
+const DEMO = (new URLSearchParams(window.location.search).get("flow") ?? "1") as
+  | "1"
+  | "2"
+  | "3"
+  | "reroute";
+const LOADED_AT = Date.now();
+const DEMO_START = (() => {
+  if (DEMO !== "2") return null;
+  const morning = new Date();
+  morning.setHours(5, 0, 0, 0);
+  while (morning.getDay() === 0 || morning.getDay() === 6) morning.setDate(morning.getDate() + 1);
+  return morning.getTime();
+})();
+
+/** The app's clock: real time, except Flow 2 starts at 5:00 AM on a weekday. */
+function appNow() {
+  return new Date(DEMO_START === null ? Date.now() : DEMO_START + (Date.now() - LOADED_AT));
+}
+
+const MISSED_TURN_MS = 2600; // how long the car drives the wrong way in the reroute demo
+const MISSED_TURN_METERS = 180;
+
 function LiveClock() {
-  const [now, setNow] = useState(new Date());
+  const [now, setNow] = useState(appNow());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    const timer = window.setInterval(() => setNow(appNow()), 1000);
     return () => window.clearInterval(timer);
   }, []);
   return (
@@ -159,19 +200,17 @@ function HomeScreen({
     tone: "green" | "yellow" | "red";
     /** Search for the closest place of this kind instead of a saved address. */
     nearest?: string;
-  }[] = [
-    { label: "Head home?", placeId: "work", tone: "green" },
-    { label: "Pickup at 3:30", placeId: "gym", tone: "yellow" },
-  ];
+  }[] = [];
 
+  // Most urgent first: red, then yellow, then green.
   if (FUEL_LEVEL < 25) {
-    chips.push({
-      label: "Gas low · 15 mi left",
-      placeId: "gas",
-      tone: "red",
-      nearest: "gas station",
-    });
+    chips.push({ label: "Low on gas?", placeId: "gas", tone: "red", nearest: "gas station" });
   }
+  chips.push({ label: "Gym soon?", placeId: "gym", tone: "yellow" });
+  const clock = appNow()
+    .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    .replace(/\s?[AP]M$/i, "");
+  chips.push({ label: `It's ${clock} · Work?`, placeId: "work", tone: "green" });
 
   const [finding, setFinding] = useState<string | null>(null);
   const [locationHelp, setLocationHelp] = useState(false);
@@ -376,6 +415,9 @@ function RoutePreview({
   onGo: () => void;
 }) {
   const route = trip?.route ?? null;
+  const usual = trip?.usual ?? null;
+  const extraMinutes =
+    route && usual ? Math.round((route.seconds - usual.seconds) / 60) : null;
   return (
     <main className="preview-screen">
       <div className="preview-map">
@@ -384,6 +426,8 @@ function RoutePreview({
           tone={tone}
           user={loc.position}
           route={route}
+          otherRoute={usual}
+          hazard={usual ? pointAlong(usual, usual.meters * 0.5).pos : null}
           destination={place}
           padTop={130}
           padBottom={40}
@@ -398,10 +442,25 @@ function RoutePreview({
         </div>
       </div>
       <section className="route-card">
+        {trip?.detour && route && (
+          <div className="route-note">
+            <span aria-hidden="true">!</span>
+            <div>
+              <strong>Road work on your usual route</strong>
+              <small>
+                {usual
+                  ? `Suggested detour${extraMinutes && extraMinutes > 0 ? ` · +${extraMinutes} min` : " · about the same time"}`
+                  : "This route goes around it"}
+              </small>
+            </div>
+          </div>
+        )}
         <div className="route-quality">
-          <span>{route?.real === false ? "ESTIMATE" : "BEST"}</span>
+          <span>{route?.real === false ? "ESTIMATE" : trip?.detour ? "DETOUR" : "BEST"}</span>
           {!route
             ? "Finding the fastest route…"
+            : trip?.detour
+              ? "Avoids road work"
             : route.real
               ? "Fastest driving route"
               : "Route service offline · straight-line estimate"}
@@ -513,7 +572,13 @@ function SafetyOverlay({
 }
 
 /** The next maneuver and how far away it is. */
-function nextStep(place: Place, route: Route | null, traveled: number, progress: number): TurnStep {
+function nextStep(
+  place: Place,
+  route: Route | null,
+  traveled: number,
+  progress: number,
+  roadWorkStep: number | null,
+): TurnStep {
   if (!route || !route.real) {
     // No real route: fall back to the sample directions.
     const turns = place.turns.length
@@ -521,8 +586,10 @@ function nextStep(place: Place, route: Route | null, traveled: number, progress:
       : [{ distance: "", instruction: "Head toward", street: place.name }];
     return turns[Math.min(Math.floor(progress * turns.length), turns.length - 1)];
   }
-  const { next, toNext } = upcoming(route, traveled);
+  const { next, toNext, index } = upcoming(route, traveled);
   return {
+    // Flow 1: a Road Work Ahead alert on the way to one of the turns.
+    hazard: index === roadWorkStep && toNext < 700 ? "Road work ahead" : undefined,
     distance: formatStepDistance(toNext),
     instruction: next.instruction,
     street: next.street,
@@ -538,8 +605,22 @@ function upcoming(route: Route, traveled: number) {
   const { steps } = route;
   let i = 0;
   while (i + 1 < steps.length && steps[i + 1].at <= traveled) i += 1;
-  const next = steps[Math.min(i + 1, steps.length - 1)];
-  return { next, toNext: Math.max(0, next.at - traveled) };
+  const index = Math.min(i + 1, steps.length - 1);
+  const next = steps[index];
+  return { next, index, toNext: Math.max(0, next.at - traveled) };
+}
+
+/** A step a little way into the trip, for demo moments (road work, missed turn). */
+function demoStep(route: Route | null, turnsOnly: boolean) {
+  if (!route?.real) return null;
+  const index = route.steps.findIndex(
+    (step, i) =>
+      i > 0 &&
+      step.at > route.meters * 0.15 &&
+      step.at < route.meters * 0.8 &&
+      (!turnsOnly || /^(Turn|Keep|Take|Make)/.test(step.instruction)),
+  );
+  return index > 0 ? index : null;
 }
 
 function NavigationScreen({
@@ -553,11 +634,17 @@ function NavigationScreen({
   loc,
   onDriveMode,
   prompt,
+  signalLost,
+  rerouting,
+  roadWorkStep,
   onPromptDone,
   onTryTheme,
   onEnd,
 }: {
   onEnd: () => void;
+  signalLost: boolean;
+  rerouting: boolean;
+  roadWorkStep: number | null;
   place: Place;
   route: Route | null;
   traveled: number;
@@ -576,7 +663,7 @@ function NavigationScreen({
   const remainingMiles = Math.max(0, toMiles(totalMeters) * (1 - progress));
   const remainingMinutes = Math.max(0, Math.ceil((totalSeconds / 60) * (1 - progress)));
   const arrival = useMemo(() => {
-    const date = new Date(Date.now() + remainingMinutes * 60_000);
+    const date = new Date(appNow().getTime() + remainingMinutes * 60_000);
     return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }, [remainingMinutes]);
   const locationBlocked = loc.status === "denied" || loc.status === "unsupported";
@@ -584,6 +671,7 @@ function NavigationScreen({
   // Move the camera in when a real turn is close (not for "continue straight").
   const turnAhead = route?.real ? upcoming(route, traveled) : null;
   const closeTurn =
+    !rerouting &&
     !!turnAhead &&
     turnAhead.toNext < 180 &&
     !/^(Continue|Start driving)/.test(turnAhead.next.instruction);
@@ -602,13 +690,27 @@ function NavigationScreen({
           closeTurn={closeTurn}
         />
       </div>
-      <TurnBanner step={nextStep(place, route, traveled, progress)} />
+      <TurnBanner
+        step={
+          rerouting
+            ? {
+                distance: "Missed turn",
+                instruction: "Rerouting…",
+                street: `Finding a new way to ${place.name}`,
+              }
+            : nextStep(place, route, traveled, progress, roadWorkStep)
+        }
+      />
       {speedLimit && <SpeedLimitSign mph={speedLimit} />}
       {prompt === "offline" && (
         <div className="navigation-prompt">
           <ContextPrompt
-            title="Weak signal ahead"
-            message="We saved this route offline."
+            title={signalLost ? "Signal lost" : "Weak signal ahead"}
+            message={
+              signalLost
+                ? "Your route is saved. Keep following the directions."
+                : "We saved this route offline."
+            }
             actionLabel="OK"
             onAction={onPromptDone}
             onDismiss={onPromptDone}
@@ -741,9 +843,10 @@ function DemoMenu() {
         <span className="section-label">STOPLIGHT GPS PROTOTYPE</span>
         <div className="demo-title">Choose a demo flow</div>
         <div className="demo-actions">
-          <button onClick={() => go("/")}>Flow 1 - Long drive</button>
-          <button onClick={() => go("/?time=17:00")}>Flow 2 - Routine</button>
-          <button onClick={() => go("/?flow=3")}>Flow 3 - Safety</button>
+          <button onClick={() => go("/")}>Flow 1 - Navigate somewhere new</button>
+          <button onClick={() => go("/?flow=2")}>Flow 2 - Morning commute</button>
+          <button onClick={() => go("/?flow=3")}>Flow 3 - Safety button</button>
+          <button onClick={() => go("/?flow=reroute")}>Rerouting demo</button>
         </div>
       </main>
     </div>
@@ -751,23 +854,33 @@ function DemoMenu() {
 }
 
 export default function App() {
-  if (window.location.pathname === "/demo") return <DemoMenu />;
+  if (/^\/demo\/?$/.test(window.location.pathname)) return <DemoMenu />;
 
-  const params = new URLSearchParams(window.location.search);
-  const safetyDemo = params.get("flow") === "3";
-  const [screen, setScreen] = useState<Screen>(safetyDemo ? "navigation" : "home");
-  const [place, setPlace] = useState<Place>(
-    places.find((item) => item.id === (safetyDemo ? "work" : "balboa"))!,
-  );
+  // Flow 3 and the rerouting demo start mid-drive on the Flow 1 route.
+  const startsDriving = DEMO === "3" || DEMO === "reroute";
+  const [screen, setScreen] = useState<Screen>(startsDriving ? "navigation" : "home");
+  const [place, setPlace] = useState<Place>(places.find((item) => item.id === "balboa")!);
   const [previewFrom, setPreviewFrom] = useState<"home" | "search">("home");
   const [theme, setTheme] = useState<Theme>("true-black");
-  const [elapsed, setElapsed] = useState(safetyDemo ? 18_000 : 0);
+  const [elapsed, setElapsed] = useState(DEMO === "3" ? 18_000 : DEMO === "reroute" ? 2_000 : 0);
   const [prompt, setPrompt] = useState<DiscoveryPrompt>(null);
   const [themeSheet, setThemeSheet] = useState(false);
   const [homeColors, setHomeColors] = useHomeColors();
   const [colorSheet, setColorSheet] = useState(false);
   const [safety, setSafety] = useState<SafetyState>("closed");
-  const shown = useRef({ offline: false, theme: false });
+  // The weak-signal prompt shows up at a random point in each trip.
+  // (Flow 3 starts 30% in, so its prompts come later; the rerouting demo has none.)
+  const randomPrompts = () => {
+    if (DEMO === "reroute") return { signalAt: 2, themeAt: 2 };
+    const signalAt = (DEMO === "3" ? 0.45 : 0.2) + Math.random() * 0.3;
+    return { signalAt, themeAt: Math.min(signalAt + 0.12, 0.85) };
+  };
+  const shown = useRef({ offline: false, theme: false, ...randomPrompts() });
+  const [signalLost, setSignalLost] = useState(false);
+  const [reroute, setReroute] = useState<Reroute | null>(null);
+  const [driftTick, setDriftTick] = useState(0);
+  const missedTurnDone = useRef(false);
+  const offRouteCount = useRef(0);
   const loc = useLocation();
   const [trip, setTrip] = useState<Trip | null>(null);
   const [driveMode, setDriveMode] = useState<DriveMode>("sim");
@@ -786,8 +899,24 @@ export default function App() {
     const from = loc.position ?? FALLBACK_ORIGIN;
     const to = { lat: place.lat, lng: place.lng };
     const source = originIsYou ? "you" : "fallback";
-    getRoute(from, to, controller.signal)
-      .then((found) => setTrip({ placeId: place.id, route: found, from: source }))
+    // Flow 2: the usual way to work has road work, so suggest another way.
+    const detour = DEMO === "2" && place.id === "work";
+    getRoute(from, to, controller.signal, { alternatives: detour })
+      .then((found) => {
+        const { alternatives, ...fastest } = found;
+        if (detour) {
+          const other = alternatives?.[0];
+          setTrip({
+            placeId: place.id,
+            route: other ?? fastest,
+            usual: other ? fastest : null,
+            detour: true,
+            from: source,
+          });
+        } else {
+          setTrip({ placeId: place.id, route: fastest, from: source });
+        }
+      })
       .catch(() => {
         if (controller.signal.aborted) return;
         setTrip({ placeId: place.id, route: straightRoute(from, to), from: source });
@@ -809,7 +938,24 @@ export default function App() {
   const progress = route
     ? Math.min(traveled / (route.meters || 1), 1)
     : Math.min(elapsed / SIMULATION_MS, 1);
-  const car = !route
+  // Rerouting demo: the car keeps going straight past the turn for a moment.
+  const driftCar =
+    reroute?.phase === "drift"
+      ? {
+          pos: moveAlong(
+            reroute.from,
+            reroute.bearing,
+            Math.min(1, (Date.now() - reroute.start) / MISSED_TURN_MS) * MISSED_TURN_METERS,
+          ),
+          bearing: reroute.bearing,
+        }
+      : reroute?.phase === "fetch"
+        ? { pos: reroute.pos, bearing: reroute.bearing }
+        : null;
+  void driftTick; // re-render the drifting car
+  const car = driftCar
+    ? driftCar
+    : !route
     ? null
     : driveMode === "live" && loc.position
       ? {
@@ -829,7 +975,101 @@ export default function App() {
     safety === "closed" &&
     !themeSheet &&
     driveMode === "sim" &&
+    reroute === null &&
     route !== null;
+
+  // Flow 1 (and Flow 3, which drives the Flow 1 route): a Road Work Ahead alert.
+  const roadWorkStep = useMemo(
+    () => (driveMode === "sim" && (DEMO === "1" || DEMO === "3") ? demoStep(route, false) : null),
+    [route, driveMode],
+  );
+
+  // Rerouting demo: start the car a short way before the turn it will miss.
+  const demoStarted = useRef(false);
+  useEffect(() => {
+    if (DEMO !== "reroute" || demoStarted.current || !route || screen !== "navigation") return;
+    demoStarted.current = true;
+    const step = demoStep(route, true);
+    const missAt = step !== null ? route.steps[step].at : route.meters * 0.4;
+    const startAt = Math.max(0, missAt / route.meters - 0.1);
+    setElapsed(startAt * SIMULATION_MS);
+  }, [route, screen]);
+
+  // Rerouting demo: miss the first real turn a little way into the trip.
+  useEffect(() => {
+    if (DEMO !== "reroute" || missedTurnDone.current || !route || driveMode !== "sim") return;
+    if (screen !== "navigation" || reroute) return;
+    const step = demoStep(route, true);
+    const missAt = step !== null ? route.steps[step].at : route.meters * 0.4;
+    if (traveled < missAt) return;
+    missedTurnDone.current = true;
+    setReroute({
+      phase: "drift",
+      from: pointAlong(route, missAt).pos,
+      bearing: pointAlong(route, Math.max(0, missAt - 15)).bearing,
+      start: Date.now(),
+    });
+  }, [traveled, route, driveMode, screen, reroute]);
+
+  // Animate the wrong-way drive, then look for a new route.
+  useEffect(() => {
+    if (reroute?.phase !== "drift") return;
+    const timer = window.setInterval(() => {
+      setDriftTick((tick) => tick + 1);
+      if (Date.now() - reroute.start >= MISSED_TURN_MS) {
+        setReroute({
+          phase: "fetch",
+          pos: moveAlong(reroute.from, reroute.bearing, MISSED_TURN_METERS),
+          bearing: reroute.bearing,
+        });
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [reroute]);
+
+  // Live GPS: if you're well off the route for a few updates, reroute from where you are.
+  useEffect(() => {
+    if (screen !== "navigation" || driveMode !== "live" || !route || reroute || !loc.position) return;
+    const off = distanceFromRoute(route, loc.position);
+    if (off > 60) offRouteCount.current += 1;
+    else if (off < 40) offRouteCount.current = 0;
+    if (offRouteCount.current >= 3) {
+      offRouteCount.current = 0;
+      setReroute({ phase: "fetch", pos: loc.position, bearing: loc.heading ?? 0 });
+    }
+  }, [loc.position, screen, driveMode, route, reroute]);
+
+  // Get the new route.
+  useEffect(() => {
+    if (reroute?.phase !== "fetch") return;
+    const controller = new AbortController();
+    const to = { lat: place.lat, lng: place.lng };
+    const minimum = new Promise((resolve) => window.setTimeout(resolve, 900));
+    Promise.all([
+      getRoute(reroute.pos, to, controller.signal).catch(() => straightRoute(reroute.pos, to)),
+      minimum,
+    ]).then(([found]) => {
+      if (controller.signal.aborted) return;
+      const { alternatives: _unused, ...fresh } = found as Route;
+      setTrip({ placeId: place.id, route: fresh, from: trip?.from ?? "fallback" });
+      setElapsed(0);
+      liveBest.current = 0;
+      setReroute(null);
+    });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reroute]);
+
+  // A real "signal lost" message only when the phone actually goes offline.
+  useEffect(() => {
+    if (screen !== "navigation") return;
+    const lost = () => {
+      setSignalLost(true);
+      setPrompt((current) => current ?? "offline");
+    };
+    window.addEventListener("offline", lost);
+    return () => window.removeEventListener("offline", lost);
+  }, [screen]);
 
   useEffect(() => {
     if (!driving) return;
@@ -840,15 +1080,21 @@ export default function App() {
   }, [driving]);
 
   useEffect(() => {
-    if (screen !== "navigation") return;
-    if (progress >= 0.4 && !shown.current.offline && prompt === null) {
+    if (screen !== "navigation" || reroute) return;
+    // Simulated drives: a weak-signal moment at a random point in the trip.
+    if (
+      driveMode === "sim" &&
+      progress >= shown.current.signalAt &&
+      !shown.current.offline &&
+      prompt === null
+    ) {
       shown.current.offline = true;
+      setSignalLost(false);
       setPrompt("offline");
       return;
     }
     if (
-      progress >= 0.5 &&
-      shown.current.offline &&
+      progress >= shown.current.themeAt &&
       !shown.current.theme &&
       prompt === null
     ) {
@@ -859,7 +1105,7 @@ export default function App() {
       setPrompt(null);
       setScreen("arrival");
     }
-  }, [progress, nearEnd, prompt, screen]);
+  }, [progress, nearEnd, prompt, screen, reroute, driveMode]);
 
   const choosePlace = (nextPlace: Place) => {
     setPlace(nextPlace);
@@ -870,13 +1116,16 @@ export default function App() {
   const startDrive = () => {
     setElapsed(0);
     liveBest.current = 0;
-    shown.current = { offline: false, theme: false };
+    shown.current = { offline: false, theme: false, ...randomPrompts() };
+    setSignalLost(false);
+    setReroute(null);
     setPrompt(null);
     setScreen("navigation");
   };
 
   const returnHome = () => {
     setElapsed(0);
+    setReroute(null);
     setPrompt(null);
     setSafety("closed");
     setScreen("home");
@@ -928,6 +1177,9 @@ export default function App() {
               setDriveMode(mode);
             }}
             prompt={prompt}
+            signalLost={signalLost}
+            rerouting={reroute !== null}
+            roadWorkStep={roadWorkStep}
             onPromptDone={() => setPrompt(null)}
             onTryTheme={() => setThemeSheet(true)}
             onEnd={returnHome}
