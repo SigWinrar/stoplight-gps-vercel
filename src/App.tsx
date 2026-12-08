@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BottomSheet,
   ContextPrompt,
-  MinimalMap,
   PrimaryButton,
   ResultRow,
   SafetyButton,
@@ -11,14 +10,34 @@ import {
   TripBar,
   TurnBanner,
 } from "./components";
-import { places, type Place } from "./data";
-import { HomeMap } from "./HomeMap";
+import { places, type Place, type TurnStep } from "./data";
 import { HomeColorSheet, homeStyle, useHomeColors } from "./homeColors";
+import {
+  FALLBACK_LABEL,
+  FALLBACK_ORIGIN,
+  formatMiles,
+  formatStepDistance,
+  getRoute,
+  haversine,
+  metersAlong,
+  pointAlong,
+  searchPlaces,
+  straightRoute,
+  toMiles,
+  useLocation,
+  type LatLng,
+  type LocationStatus,
+  type Route,
+} from "./geo";
+import { RealMap, type MapTone } from "./RealMap";
 
 type Screen = "home" | "search" | "preview" | "navigation" | "arrival";
 type Theme = "true-black" | "amber" | "low-blue";
 type DiscoveryPrompt = "offline" | "theme" | null;
 type SafetyState = "closed" | "mode" | "sent";
+type DriveMode = "sim" | "live";
+type Trip = { placeId: string; route: Route; from: "you" | "fallback" };
+type Loc = ReturnType<typeof useLocation>;
 
 const SIMULATION_MS = 60_000;
 const FUEL_LEVEL = 18;
@@ -59,14 +78,36 @@ function BackButton({ label, onClick }: { label: string; onClick: () => void }) 
   );
 }
 
+function LocationButton({ status, onClick }: { status: LocationStatus; onClick: () => void }) {
+  if (status === "live" || status === "unsupported") return null;
+  return (
+    <button
+      className="location-button"
+      onClick={onClick}
+      disabled={status === "asking" || status === "denied"}
+    >
+      <span className="location-button-dot" aria-hidden="true" />
+      {status === "asking"
+        ? "Finding you…"
+        : status === "denied"
+          ? "Location is off"
+          : "Use my location"}
+    </button>
+  );
+}
+
 function HomeScreen({
   onSearch,
   onPlace,
   onColors,
+  loc,
+  tone,
 }: {
   onColors: () => void;
   onSearch: () => void;
   onPlace: (place: Place) => void;
+  loc: Loc;
+  tone: MapTone;
 }) {
   const chips: { label: string; placeId: string; tone: "green" | "yellow" | "red" }[] = [
     { label: "Head home?", placeId: "work", tone: "green" },
@@ -79,7 +120,16 @@ function HomeScreen({
 
   return (
     <main className="home-screen">
-      <div className="home-map"><HomeMap /></div>
+      <div className="home-map">
+        <RealMap
+          mode="explore"
+          tone={tone}
+          user={loc.position}
+          label="Map around your location. Drag to move, pinch to zoom."
+          recenterTop={196}
+        />
+        <LocationButton status={loc.status} onClick={loc.request} />
+      </div>
       <div className="home-brand">
         <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
         <div>
@@ -119,22 +169,70 @@ function HomeScreen({
   );
 }
 
+/** A saved or searched place, with its distance from where you are. */
+function withDistance(place: Place, origin: LatLng): Place {
+  return { ...place, distance: formatMiles(haversine(origin, place)), minutes: 0 };
+}
+
 function SearchScreen({
   onBack,
   onPlace,
+  loc,
 }: {
   onBack: () => void;
   onPlace: (place: Place) => void;
+  loc: Loc;
 }) {
   const [query, setQuery] = useState("");
+  const [online, setOnline] = useState<Place[]>([]);
+  const [searching, setSearching] = useState<"idle" | "loading" | "done" | "error">("idle");
+  const origin = loc.position ?? FALLBACK_ORIGIN;
   const recentIds = ["balboa", "work", "gas"];
-  const shownPlaces = query.trim()
+  const text = query.trim();
+
+  // Real address search, after a short pause in typing.
+  useEffect(() => {
+    if (text.length < 3) {
+      setOnline([]);
+      setSearching("idle");
+      return;
+    }
+    const controller = new AbortController();
+    setSearching("loading");
+    const timer = window.setTimeout(() => {
+      searchPlaces(text, origin, controller.signal)
+        .then((results) => {
+          setOnline(
+            results.map((result) => ({
+              ...result,
+              distance: "",
+              minutes: 0,
+              turns: [],
+            })),
+          );
+          setSearching("done");
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setSearching("error");
+        });
+    }, 600);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text]);
+
+  const saved = text
     ? places.filter((place) =>
         `${place.name} ${place.address} ${place.category}`
           .toLowerCase()
-          .includes(query.trim().toLowerCase()),
+          .includes(text.toLowerCase()),
       )
     : recentIds.map((id) => places.find((place) => place.id === id)!);
+  const shownPlaces = [...saved, ...(text ? online : [])].map((place) =>
+    withDistance(place, origin),
+  );
 
   return (
     <main className="search-screen">
@@ -147,18 +245,32 @@ function SearchScreen({
       </div>
       <SearchBar value={query} onChange={setQuery} autoFocus />
       <div className="results-heading">
-        {query.trim() ? `${shownPlaces.length} RESULTS` : "RECENT PLACES"}
+        {!text
+          ? "RECENT PLACES"
+          : searching === "loading"
+            ? "SEARCHING…"
+            : `${shownPlaces.length} RESULTS`}
       </div>
       <div className="results-list">
         {shownPlaces.map((place) => (
           <ResultRow key={place.id} place={place} onClick={() => onPlace(place)} />
         ))}
-        {!shownPlaces.length && (
+        {!shownPlaces.length && searching !== "loading" && (
           <div className="empty-results">
-            <strong>No places found</strong>
-            <span>Try another name or San Diego address.</span>
+            <strong>{searching === "error" ? "Search isn't available" : "No places found"}</strong>
+            <span>
+              {searching === "error"
+                ? "Check your connection, or pick a recent place."
+                : text.length < 3
+                  ? "Keep typing to search real addresses."
+                  : "Try another name or address."}
+            </span>
           </div>
         )}
+        <div className="search-attribution">
+          {loc.position ? "Distances from your location" : `Distances from ${FALLBACK_LABEL}`}
+          {" · "}Search by OpenStreetMap
+        </div>
       </div>
     </main>
   );
@@ -166,18 +278,36 @@ function SearchScreen({
 
 function RoutePreview({
   place,
+  trip,
+  loc,
+  tone,
   backLabel,
   onBack,
   onGo,
 }: {
   place: Place;
+  trip: Trip | null;
+  loc: Loc;
+  tone: MapTone;
   backLabel: string;
   onBack: () => void;
   onGo: () => void;
 }) {
+  const route = trip?.route ?? null;
   return (
     <main className="preview-screen">
-      <div className="preview-map"><MinimalMap route destination={place.name} /></div>
+      <div className="preview-map">
+        <RealMap
+          mode="fit"
+          tone={tone}
+          user={loc.position}
+          route={route}
+          destination={place}
+          padTop={130}
+          padBottom={40}
+          label={`Map showing route to ${place.name}`}
+        />
+      </div>
       <div className="preview-heading">
         <BackButton label={backLabel} onClick={onBack} />
         <div>
@@ -187,14 +317,37 @@ function RoutePreview({
       </div>
       <section className="route-card">
         <div className="route-quality">
-          <span>BEST</span>
-          Fastest route · No tolls
+          <span>{route?.real === false ? "ESTIMATE" : "BEST"}</span>
+          {!route
+            ? "Finding the fastest route…"
+            : route.real
+              ? "Fastest driving route"
+              : "Route service offline · straight-line estimate"}
         </div>
         <div className="route-stats">
-          <div><strong>{place.minutes}</strong><span>min</span></div>
-          <div><strong>{place.distance.replace(" mi", "")}</strong><span>mi</span></div>
+          <div><strong>{route ? Math.max(1, Math.round(route.seconds / 60)) : "–"}</strong><span>min</span></div>
+          <div><strong>{route ? toMiles(route.meters).toFixed(1) : "–"}</strong><span>mi</span></div>
         </div>
-        <PrimaryButton onClick={onGo}>GO</PrimaryButton>
+        <div className="route-origin">
+          {trip?.from === "you" ? (
+            "From your location"
+          ) : (
+            <>
+              From {FALLBACK_LABEL}
+              {loc.status !== "denied" && loc.status !== "unsupported" && (
+                <>
+                  {" · "}
+                  <button onClick={loc.request} disabled={loc.status === "asking"}>
+                    {loc.status === "asking" ? "Finding you…" : "Use my location"}
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        <PrimaryButton onClick={route ? onGo : undefined} disabled={!route}>
+          {route ? "GO" : "Finding route…"}
+        </PrimaryButton>
       </section>
     </main>
   );
@@ -277,9 +430,36 @@ function SafetyOverlay({
   );
 }
 
+/** The next maneuver and how far away it is. */
+function nextStep(place: Place, route: Route | null, traveled: number, progress: number): TurnStep {
+  if (!route || !route.real) {
+    // No real route: fall back to the sample directions.
+    const turns = place.turns.length
+      ? place.turns
+      : [{ distance: "", instruction: "Head toward", street: place.name }];
+    return turns[Math.min(Math.floor(progress * turns.length), turns.length - 1)];
+  }
+  const { steps } = route;
+  let i = 0;
+  while (i + 1 < steps.length && steps[i + 1].at <= traveled) i += 1;
+  const next = steps[Math.min(i + 1, steps.length - 1)];
+  return {
+    distance: formatStepDistance(Math.max(0, next.at - traveled)),
+    instruction: next.instruction,
+    street: next.street,
+  };
+}
+
 function NavigationScreen({
   place,
-  elapsed,
+  route,
+  traveled,
+  progress,
+  car,
+  tone,
+  driveMode,
+  loc,
+  onDriveMode,
   prompt,
   onPromptDone,
   onTryTheme,
@@ -287,28 +467,42 @@ function NavigationScreen({
 }: {
   onEnd: () => void;
   place: Place;
-  elapsed: number;
+  route: Route | null;
+  traveled: number;
+  progress: number;
+  car: { pos: LatLng; bearing: number } | null;
+  tone: MapTone;
+  driveMode: DriveMode;
+  loc: Loc;
+  onDriveMode: (mode: DriveMode) => void;
   prompt: DiscoveryPrompt;
   onPromptDone: () => void;
   onTryTheme: () => void;
 }) {
-  const progress = Math.min(elapsed / SIMULATION_MS, 1);
-  const turnIndex = Math.min(
-    Math.floor(progress * place.turns.length),
-    place.turns.length - 1,
-  );
-  const miles = Number(place.distance.replace(" mi", ""));
-  const remainingMiles = Math.max(0, miles * (1 - progress));
-  const remainingMinutes = Math.max(0, Math.ceil(place.minutes * (1 - progress)));
+  const totalMeters = route?.meters ?? 0;
+  const totalSeconds = route?.seconds ?? place.minutes * 60;
+  const remainingMiles = Math.max(0, toMiles(totalMeters) * (1 - progress));
+  const remainingMinutes = Math.max(0, Math.ceil((totalSeconds / 60) * (1 - progress)));
   const arrival = useMemo(() => {
-    const date = new Date(Date.now() + place.minutes * 60_000);
+    const date = new Date(Date.now() + remainingMinutes * 60_000);
     return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  }, [place]);
+  }, [remainingMinutes]);
+  const locationBlocked = loc.status === "denied" || loc.status === "unsupported";
 
   return (
     <main className="navigation-screen">
-      <div className="navigation-map"><MinimalMap route destination={place.name} /></div>
-      <TurnBanner step={place.turns[turnIndex]} />
+      <div className="navigation-map">
+        <RealMap
+          mode="follow"
+          tone={tone}
+          route={route}
+          car={car}
+          destination={place}
+          label={`Map showing route to ${place.name}`}
+          recenterTop={196}
+        />
+      </div>
+      <TurnBanner step={nextStep(place, route, traveled, progress)} />
       {prompt === "offline" && (
         <div className="navigation-prompt">
           <ContextPrompt
@@ -334,6 +528,27 @@ function NavigationScreen({
       )}
       <div className="drive-progress-label">{Math.round(progress * 100)}% of trip</div>
       <button
+        className="drive-mode-toggle"
+        disabled={driveMode === "sim" && locationBlocked}
+        onClick={() => {
+          if (driveMode === "sim") {
+            loc.request();
+            onDriveMode("live");
+          } else {
+            onDriveMode("sim");
+          }
+        }}
+      >
+        <span className={`drive-mode-dot ${driveMode === "live" ? "is-live" : ""}`} aria-hidden="true" />
+        {driveMode === "live"
+          ? loc.position
+            ? "Live GPS · tap to simulate"
+            : "Waiting for GPS…"
+          : locationBlocked
+            ? "Simulated · location off"
+            : "Simulated · use live GPS"}
+      </button>
+      <button
         className="drive-progress-label"
         style={{
           left: "var(--space-4)",
@@ -358,10 +573,30 @@ function NavigationScreen({
   );
 }
 
-function ArrivalScreen({ place, onDone }: { place: Place; onDone: () => void }) {
+function ArrivalScreen({
+  place,
+  route,
+  tone,
+  onDone,
+}: {
+  place: Place;
+  route: Route | null;
+  tone: MapTone;
+  onDone: () => void;
+}) {
   return (
     <main className="arrival-screen">
-      <div className="arrival-map"><MinimalMap route destination={place.name} /></div>
+      <div className="arrival-map">
+        <RealMap
+          mode="fit"
+          tone={tone}
+          route={route}
+          destination={place}
+          padTop={90}
+          padBottom={30}
+          label={`Map of your trip to ${place.name}`}
+        />
+      </div>
       <section className="arrival-card">
         <div className="arrival-mark">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -372,13 +607,28 @@ function ArrivalScreen({ place, onDone }: { place: Place; onDone: () => void }) 
         <span className="section-label">DESTINATION REACHED</span>
         <div className="arrival-title">You've arrived at <strong>{place.name}</strong></div>
         <div className="arrival-summary">
-          <div><strong>{place.minutes} min</strong><span>Drive time</span></div>
-          <div><strong>{place.distance}</strong><span>Distance</span></div>
+          <div>
+            <strong>{route ? Math.max(1, Math.round(route.seconds / 60)) : place.minutes} min</strong>
+            <span>Drive time</span>
+          </div>
+          <div><strong>{route ? formatMiles(route.meters) : place.distance}</strong><span>Distance</span></div>
         </div>
         <PrimaryButton onClick={onDone}>Done</PrimaryButton>
       </section>
     </main>
   );
+}
+
+/** Which map style matches the current theme (and Home colors on the Home Screen). */
+function mapTone(
+  theme: Theme,
+  home: { mode: "night" | "day" | "custom"; hue: number } | null,
+): MapTone {
+  if (home?.mode === "day") return "day";
+  if (home?.mode === "custom") return { hue: home.hue };
+  if (theme === "amber") return "amber";
+  if (theme === "low-blue") return "low-blue";
+  return "night";
 }
 
 function DemoMenu() {
@@ -417,9 +667,68 @@ export default function App() {
   const [colorSheet, setColorSheet] = useState(false);
   const [safety, setSafety] = useState<SafetyState>("closed");
   const shown = useRef({ offline: false, theme: false });
+  const loc = useLocation();
+  const [trip, setTrip] = useState<Trip | null>(null);
+  const [driveMode, setDriveMode] = useState<DriveMode>("sim");
+  const liveBest = useRef(0);
+
+  const route = trip?.placeId === place.id ? trip.route : null;
+  const originIsYou = loc.position !== null;
+
+  // Get a real driving route whenever a destination is being previewed or driven to.
+  const wantRoute = screen === "preview" || screen === "navigation";
+  useEffect(() => {
+    if (!wantRoute) return;
+    const have = trip?.placeId === place.id;
+    if (have && (screen === "navigation" || trip!.from === "you" || !originIsYou)) return;
+    const controller = new AbortController();
+    const from = loc.position ?? FALLBACK_ORIGIN;
+    const to = { lat: place.lat, lng: place.lng };
+    const source = originIsYou ? "you" : "fallback";
+    getRoute(from, to, controller.signal)
+      .then((found) => setTrip({ placeId: place.id, route: found, from: source }))
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setTrip({ placeId: place.id, route: straightRoute(from, to), from: source });
+      });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantRoute, place.id, originIsYou]);
+
+  // How far along the route you are: simulated by time, or from real GPS.
+  let traveled = 0;
+  if (route) {
+    if (driveMode === "live" && loc.position) {
+      liveBest.current = Math.max(liveBest.current, metersAlong(route, loc.position));
+      traveled = liveBest.current;
+    } else {
+      traveled = (elapsed / SIMULATION_MS) * route.meters;
+    }
+  }
+  const progress = route
+    ? Math.min(traveled / (route.meters || 1), 1)
+    : Math.min(elapsed / SIMULATION_MS, 1);
+  const car = !route
+    ? null
+    : driveMode === "live" && loc.position
+      ? {
+          pos: loc.position,
+          bearing: loc.heading ?? pointAlong(route, traveled).bearing,
+        }
+      : pointAlong(route, traveled);
+  const nearEnd =
+    driveMode === "live" &&
+    loc.position !== null &&
+    haversine(loc.position, place) < 40;
+
+  const tone = mapTone(theme, screen === "home" ? homeColors : null);
 
   const driving =
-    screen === "navigation" && safety === "closed" && !themeSheet;
+    screen === "navigation" &&
+    safety === "closed" &&
+    !themeSheet &&
+    driveMode === "sim" &&
+    route !== null;
 
   useEffect(() => {
     if (!driving) return;
@@ -431,7 +740,6 @@ export default function App() {
 
   useEffect(() => {
     if (screen !== "navigation") return;
-    const progress = elapsed / SIMULATION_MS;
     if (progress >= 0.4 && !shown.current.offline && prompt === null) {
       shown.current.offline = true;
       setPrompt("offline");
@@ -446,11 +754,11 @@ export default function App() {
       shown.current.theme = true;
       setPrompt("theme");
     }
-    if (elapsed >= SIMULATION_MS) {
+    if (progress >= 0.995 || nearEnd) {
       setPrompt(null);
       setScreen("arrival");
     }
-  }, [elapsed, prompt, screen]);
+  }, [progress, nearEnd, prompt, screen]);
 
   const choosePlace = (nextPlace: Place) => {
     setPlace(nextPlace);
@@ -460,6 +768,7 @@ export default function App() {
 
   const startDrive = () => {
     setElapsed(0);
+    liveBest.current = 0;
     shown.current = { offline: false, theme: false };
     setPrompt(null);
     setScreen("navigation");
@@ -484,14 +793,19 @@ export default function App() {
             onSearch={() => setScreen("search")}
             onPlace={choosePlace}
             onColors={() => setColorSheet(true)}
+            loc={loc}
+            tone={tone}
           />
         )}
         {screen === "search" && (
-          <SearchScreen onBack={() => setScreen("home")} onPlace={choosePlace} />
+          <SearchScreen onBack={() => setScreen("home")} onPlace={choosePlace} loc={loc} />
         )}
         {screen === "preview" && (
           <RoutePreview
             place={place}
+            trip={route ? trip : null}
+            loc={loc}
+            tone={tone}
             backLabel={previewFrom === "home" ? "Back to Home" : "Back to Search"}
             onBack={() => setScreen(previewFrom)}
             onGo={startDrive}
@@ -500,14 +814,27 @@ export default function App() {
         {screen === "navigation" && (
           <NavigationScreen
             place={place}
-            elapsed={elapsed}
+            route={route}
+            traveled={traveled}
+            progress={progress}
+            car={car}
+            tone={tone}
+            driveMode={driveMode}
+            loc={loc}
+            onDriveMode={(mode) => {
+              liveBest.current = traveled;
+              if (mode === "sim" && route) setElapsed((traveled / route.meters) * SIMULATION_MS);
+              setDriveMode(mode);
+            }}
             prompt={prompt}
             onPromptDone={() => setPrompt(null)}
             onTryTheme={() => setThemeSheet(true)}
             onEnd={returnHome}
           />
         )}
-        {screen === "arrival" && <ArrivalScreen place={place} onDone={returnHome} />}
+        {screen === "arrival" && (
+          <ArrivalScreen place={place} route={route} tone={tone} onDone={returnHome} />
+        )}
 
         <SafetyButton onClick={() => setSafety("mode")} />
 

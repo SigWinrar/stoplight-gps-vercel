@@ -12,12 +12,18 @@ export type Place = {
   distance: string;
   minutes: number;
   category: string;
+  /** Real-world position, used for search distance and routing. */
+  lat: number;
+  lng: number;
+  /** Sample directions, only used if the routing service can't be reached. */
   turns: TurnStep[];
 };
 
 export const places: Place[] = [
   {
     id: "work",
+    lat: 32.7196,
+    lng: -117.1589,
     name: "Work",
     address: "600 B Street, San Diego",
     distance: "4.9 mi",
@@ -36,6 +42,8 @@ export const places: Place[] = [
   },
   {
     id: "gym",
+    lat: 32.7484,
+    lng: -117.1559,
     name: "Gym",
     address: "1010 University Ave, San Diego",
     distance: "2.1 mi",
@@ -49,6 +57,8 @@ export const places: Place[] = [
   },
   {
     id: "gas",
+    lat: 32.7553,
+    lng: -117.1302,
     name: "Gas station",
     address: "3015 El Cajon Blvd, San Diego",
     distance: "0.8 mi",
@@ -62,6 +72,8 @@ export const places: Place[] = [
   },
   {
     id: "balboa",
+    lat: 32.7315,
+    lng: -117.1504,
     name: "Balboa Park",
     address: "1549 El Prado, San Diego",
     distance: "6.2 mi",
@@ -80,6 +92,8 @@ export const places: Place[] = [
   },
   {
     id: "airport",
+    lat: 32.7336,
+    lng: -117.1897,
     name: "San Diego Airport",
     address: "3225 N Harbor Dr, San Diego",
     distance: "5.8 mi",
@@ -97,6 +111,8 @@ export const places: Place[] = [
   },
   {
     id: "zoo",
+    lat: 32.7353,
+    lng: -117.149,
     name: "San Diego Zoo",
     address: "2920 Zoo Dr, San Diego",
     distance: "5.6 mi",
@@ -110,6 +126,8 @@ export const places: Place[] = [
   },
   {
     id: "seaport",
+    lat: 32.7093,
+    lng: -117.171,
     name: "Seaport Village",
     address: "849 W Harbor Dr, San Diego",
     distance: "3.4 mi",
@@ -123,6 +141,8 @@ export const places: Place[] = [
   },
   {
     id: "petco",
+    lat: 32.7073,
+    lng: -117.1566,
     name: "Petco Park",
     address: "100 Park Blvd, San Diego",
     distance: "3.1 mi",
@@ -136,6 +156,8 @@ export const places: Place[] = [
   },
   {
     id: "coronado",
+    lat: 32.6806,
+    lng: -117.1787,
     name: "Hotel del Coronado",
     address: "1500 Orange Ave, Coronado",
     distance: "8.2 mi",
@@ -149,6 +171,8 @@ export const places: Place[] = [
   },
   {
     id: "ucsd",
+    lat: 32.8801,
+    lng: -117.234,
     name: "UC San Diego",
     address: "9500 Gilman Dr, La Jolla",
     distance: "13.4 mi",
@@ -162,6 +186,8 @@ export const places: Place[] = [
   },
   {
     id: "mission",
+    lat: 32.7706,
+    lng: -117.2521,
     name: "Mission Beach",
     address: "3000 Mission Blvd, San Diego",
     distance: "8.7 mi",
@@ -175,6 +201,8 @@ export const places: Place[] = [
   },
   {
     id: "oldtown",
+    lat: 32.7543,
+    lng: -117.1976,
     name: "Old Town",
     address: "4002 Wallace St, San Diego",
     distance: "5.1 mi",

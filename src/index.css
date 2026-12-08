@@ -1594,3 +1594,197 @@
   background: transparent;
   box-shadow: 0 0 4px #000;
 }
+
+/* Real map (OpenStreetMap data, CARTO style) */
+.real-map {
+  position: absolute;
+  inset: var(--space-0);
+  z-index: 0;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--theme-map);
+}
+
+.real-map-canvas,
+.real-map-canvas.leaflet-container {
+  position: absolute;
+  inset: var(--space-0);
+  background: var(--theme-map);
+  font-family: inherit;
+}
+
+.real-map-canvas.is-light,
+.real-map-canvas.is-light.leaflet-container {
+  background: #e9eef3;
+}
+
+.real-map-canvas .leaflet-tile-pane {
+  filter: var(--map-filter, none);
+}
+
+.real-map .map-fade {
+  z-index: 500;
+}
+
+.real-map .leaflet-control-attribution {
+  margin: 0 var(--space-1) var(--space-1) 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.55);
+  color: #b5b5b5;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.real-map .leaflet-control-attribution a {
+  color: #dcdcdc;
+}
+
+.sl-route {
+  stroke: var(--theme-route);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sl-route--guess {
+  stroke-dasharray: 8 12;
+}
+
+.sl-route-glow {
+  stroke: var(--theme-route);
+  stroke-opacity: 0.22;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sl-user i {
+  position: absolute;
+  inset: 3px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: var(--color-position);
+  box-shadow: 0 0 0 8px rgba(57, 123, 230, 0.25);
+}
+
+.sl-car i {
+  position: absolute;
+  inset: 0;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: var(--color-position);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+
+.sl-car b {
+  position: absolute;
+  inset: 5px;
+  background: #fff;
+  clip-path: polygon(50% 6%, 86% 88%, 50% 70%, 14% 88%);
+  transition: transform 0.25s linear;
+}
+
+.sl-dest i {
+  position: absolute;
+  inset: 0;
+  border: 3px solid #fff;
+  border-radius: 50% 50% 50% 0;
+  background: var(--color-safety);
+  transform: rotate(-45deg) scale(0.8);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.location-button {
+  position: absolute;
+  z-index: 5;
+  top: 140px;
+  left: var(--space-5);
+  min-height: var(--tap-target);
+  padding: 0 var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: 1px solid var(--theme-border);
+  border-radius: var(--radius-pill);
+  background: var(--theme-surface);
+  color: var(--theme-text);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-bold);
+  cursor: pointer;
+}
+
+.location-button:disabled {
+  cursor: default;
+  color: var(--theme-text-muted);
+}
+
+.location-button-dot {
+  width: 10px;
+  height: 10px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--color-position);
+}
+
+.route-origin {
+  margin: calc(-1 * var(--space-2)) 0 var(--space-4);
+  color: var(--theme-text-muted);
+  font-size: var(--font-size-caption);
+}
+
+.route-origin button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--theme-route);
+  font: inherit;
+  font-weight: var(--font-weight-bold);
+  cursor: pointer;
+}
+
+.primary-button:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.search-attribution {
+  padding: var(--space-5) var(--space-4) 0;
+  color: var(--theme-text-muted);
+  font-size: var(--font-size-micro);
+  text-align: center;
+}
+
+.drive-mode-toggle {
+  position: absolute;
+  z-index: 4;
+  left: var(--space-4);
+  bottom: 198px;
+  min-height: 40px;
+  padding: 0 var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: 1px solid var(--theme-border);
+  border-radius: var(--radius-pill);
+  background: var(--theme-surface);
+  color: var(--theme-text-secondary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-bold);
+  cursor: pointer;
+}
+
+.drive-mode-toggle:disabled {
+  cursor: default;
+  color: var(--theme-text-muted);
+}
+
+.drive-mode-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--theme-text-muted);
+}
+
+.drive-mode-dot.is-live {
+  background: var(--color-go-bright);
+  box-shadow: 0 0 0 4px var(--color-go-soft);
+}

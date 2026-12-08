@@ -70,13 +70,15 @@ export function PrimaryButton({
   children,
   onClick,
   type = "button",
+  disabled = false,
 }: {
   children: ReactNode;
   onClick?: () => void;
   type?: "button" | "submit";
+  disabled?: boolean;
 }) {
   return (
-    <button className="primary-button" type={type} onClick={onClick}>
+    <button className="primary-button" type={type} onClick={onClick} disabled={disabled}>
       {children}
     </button>
   );
@@ -216,8 +218,17 @@ export function ResultRow({
         <small>{place.address}</small>
       </span>
       <span className="result-meta">
-        <strong>{place.minutes} min</strong>
-        <small>{place.distance}</small>
+        {place.minutes > 0 ? (
+          <>
+            <strong>{place.minutes} min</strong>
+            <small>{place.distance}</small>
+          </>
+        ) : (
+          <>
+            <strong>{place.distance}</strong>
+            <small>away</small>
+          </>
+        )}
       </span>
     </button>
   );
