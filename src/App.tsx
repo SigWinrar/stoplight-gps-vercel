@@ -184,6 +184,91 @@ function LocationHelp({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** A list of nearby places of one kind (gas, gym...) to choose from, closest first. */
+function NearbySheet({
+  title,
+  searches,
+  fallbackName,
+  saved,
+  savedLabel,
+  origin,
+  fromYou,
+  onPlace,
+  onClose,
+}: {
+  title: string;
+  searches: string[];
+  fallbackName: string;
+  saved: Place;
+  savedLabel?: string;
+  origin: LatLng;
+  fromYou: boolean;
+  onPlace: (place: Place) => void;
+  onClose: () => void;
+}) {
+  const [results, setResults] = useState<Place[]>([]);
+  const [status, setStatus] = useState<"loading" | "done" | "error">("loading");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    (async () => {
+      const found = new Map<string, Place>();
+      for (const query of searches) {
+        // Only try the next wording if the first found too few.
+        if (found.size >= 3) break;
+        const rows = await searchPlaces(query, origin, controller.signal);
+        for (const row of rows) {
+          if (!found.has(row.id)) {
+            found.set(row.id, { ...row, name: row.name || fallbackName, distance: "", minutes: 0, turns: [] });
+          }
+        }
+        // Show what's found so far while any further search runs.
+        setResults(
+          [...found.values()].sort((a, b) => haversine(origin, a) - haversine(origin, b)).slice(0, 5),
+        );
+      }
+      setStatus("done");
+    })().catch(() => {
+      if (!controller.signal.aborted) setStatus("error");
+    });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <BottomSheet title={title} onDismiss={onClose}>
+      <div className="nearby-list">
+        {savedLabel && (
+          <>
+            <div className="nearby-heading">{savedLabel}</div>
+            <ResultRow place={withDistance(saved, origin)} onClick={() => onPlace(saved)} />
+          </>
+        )}
+        <div className="nearby-heading">
+          {fromYou ? "CLOSEST TO YOU" : "CLOSEST TO DOWNTOWN SAN DIEGO"}
+        </div>
+        {status === "loading" && !results.length && (
+          <div className="nearby-status">Finding nearby places…</div>
+        )}
+        {status === "error" && (
+          <div className="nearby-status">
+            Search isn't available right now.
+            {!savedLabel && (
+              <button onClick={() => onPlace(saved)}>Use the saved {fallbackName.toLowerCase()}</button>
+            )}
+          </div>
+        )}
+        {status === "done" && !results.length && (
+          <div className="nearby-status">Nothing found nearby.</div>
+        )}
+        {results.map((place) => (
+          <ResultRow key={place.id} place={withDistance(place, origin)} onClick={() => onPlace(place)} />
+        ))}
+      </div>
+    </BottomSheet>
+  );
+}
+
 function HomeScreen({
   onSearch,
   onPlace,
@@ -201,40 +286,41 @@ function HomeScreen({
     label: string;
     placeId: string;
     tone: "green" | "yellow" | "red";
-    /** Search for the closest place of this kind instead of a saved address. */
-    nearest?: string;
+    /** Offer nearby places of this kind to choose from (closest first). */
+    nearby?: { searches: string[]; title: string; savedLabel?: string; fallbackName: string };
   }[] = [];
 
   // Most urgent first: red, then yellow, then green.
   if (FUEL_LEVEL < 25) {
-    chips.push({ label: "Low on gas?", placeId: "gas", tone: "red", nearest: "gas station" });
+    chips.push({
+      label: "Low on gas?",
+      placeId: "gas",
+      tone: "red",
+      nearby: { searches: ["gas station"], title: "Gas stations nearby", fallbackName: "Gas station" },
+    });
   }
-  chips.push({ label: "Gym soon?", placeId: "gym", tone: "yellow" });
+  chips.push({
+    label: "Gym soon?",
+    placeId: "gym",
+    tone: "yellow",
+    nearby: {
+      searches: ["gym", "fitness center"],
+      title: "Gyms nearby",
+      savedLabel: "YOUR GYM",
+      fallbackName: "Gym",
+    },
+  });
   const clock = appNow()
     .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     .replace(/\s?[AP]M$/i, "");
   chips.push({ label: `It's ${clock} · Work?`, placeId: "work", tone: "green" });
 
-  const [finding, setFinding] = useState<string | null>(null);
   const [locationHelp, setLocationHelp] = useState(false);
-  const pick = async (chip: (typeof chips)[number]) => {
+  const [nearbyFor, setNearbyFor] = useState<(typeof chips)[number] | null>(null);
+  const pick = (chip: (typeof chips)[number]) => {
     const saved = places.find((place) => place.id === chip.placeId)!;
-    if (!chip.nearest) return onPlace(saved);
-    if (finding) return;
-    setFinding(chip.placeId);
-    try {
-      // Closest one to where you are (results come back nearest first).
-      const [closest] = await searchPlaces(chip.nearest, loc.position ?? FALLBACK_ORIGIN);
-      onPlace(
-        closest
-          ? { ...closest, name: closest.name || "Gas station", distance: "", minutes: 0, turns: [] }
-          : saved,
-      );
-    } catch {
-      onPlace(saved); // Search unavailable: use the saved station.
-    } finally {
-      setFinding(null);
-    }
+    if (chip.nearby) setNearbyFor(chip);
+    else onPlace(saved);
   };
 
   return (
@@ -270,7 +356,7 @@ function HomeScreen({
           {chips.map((chip) => (
             <SuggestionChip
               key={chip.placeId}
-              label={finding === chip.placeId ? "Finding the closest…" : chip.label}
+              label={chip.label}
               tone={chip.tone}
               onClick={() => pick(chip)}
             />
@@ -288,6 +374,22 @@ function HomeScreen({
           No account. Your trips stay on this phone.
         </div>
       </section>
+      {nearbyFor?.nearby && (
+        <NearbySheet
+          title={nearbyFor.nearby.title}
+          searches={nearbyFor.nearby.searches}
+          fallbackName={nearbyFor.nearby.fallbackName}
+          saved={places.find((place) => place.id === nearbyFor.placeId)!}
+          savedLabel={nearbyFor.nearby.savedLabel}
+          origin={loc.position ?? FALLBACK_ORIGIN}
+          fromYou={loc.position !== null}
+          onPlace={(place) => {
+            setNearbyFor(null);
+            onPlace(place);
+          }}
+          onClose={() => setNearbyFor(null)}
+        />
+      )}
       {locationHelp && <LocationHelp onClose={() => setLocationHelp(false)} />}
     </main>
   );
@@ -595,11 +697,12 @@ function nextStep(
     hazard: index === roadWorkStep && toNext < 700 ? "Road work ahead" : undefined,
     distance: formatStepDistance(toNext),
     instruction: next.instruction,
+    maneuver: next.maneuver,
     street: next.street,
     sign: next.sign,
     toward: next.toward,
-    // Lane arrows only once the turn is within about a mile.
-    lanes: toNext < 1600 ? next.lanes : undefined,
+    // Lane arrows once the turn is close (about a quarter mile), like Apple Maps.
+    lanes: toNext < 450 ? next.lanes : undefined,
   };
 }
 
@@ -741,6 +844,7 @@ function NavigationScreen({
                       ? "Construction"
                       : "Off route",
                 instruction: "Rerouting…",
+                maneuver: "reroute",
                 street:
                   rerouting === "closed"
                     ? `Finding a way around to ${place.name}`

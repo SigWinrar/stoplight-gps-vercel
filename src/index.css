@@ -2170,3 +2170,55 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* Turn arrows: one per kind of move */
+.maneuver-icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.maneuver-icon .maneuver-faint {
+  opacity: 0.35;
+}
+
+/* Wide intersections: keep every lane arrow on one row */
+.turn-lanes:has(.lane-arrow:nth-child(7)) .lane-arrow {
+  width: 22px;
+}
+
+/* Nearby gas / gym choices */
+.nearby-list {
+  max-height: 52vh;
+  margin: 0 calc(-1 * var(--space-5)) var(--space-2);
+  overflow-y: auto;
+}
+
+.nearby-heading {
+  padding: var(--space-3) var(--space-5) var(--space-1);
+  color: var(--theme-text-muted);
+  font-size: var(--font-size-micro);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.08em;
+}
+
+.nearby-status {
+  padding: var(--space-4) var(--space-5);
+  display: grid;
+  gap: var(--space-2);
+  color: var(--theme-text-muted);
+  font-size: var(--font-size-caption);
+}
+
+.nearby-status button {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--theme-route);
+  font: inherit;
+  font-weight: var(--font-weight-bold);
+  cursor: pointer;
+}

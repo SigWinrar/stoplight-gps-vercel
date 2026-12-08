@@ -1,5 +1,6 @@
 import type { FormEvent, ReactNode } from "react";
 import type { Place, TurnStep } from "./data";
+import { maneuverFromText } from "./geo";
 
 type IconName = "search" | "close" | "pin" | "turn";
 
@@ -200,6 +201,40 @@ export function SpeedLimitSign({ mph }: { mph: number }) {
   );
 }
 
+/** Turn arrows drawn for each kind of move (left versions are mirrored right ones). */
+const MANEUVER_PATHS: Record<string, { paths: string[]; faint?: string[] }> = {
+  straight: { paths: ["M12 21V5", "M6.5 10.5 12 5l5.5 5.5"] },
+  "slight-right": { paths: ["M8 21v-7.5L16.5 5", "M10.5 5h6v6"] },
+  right: { paths: ["M7 21v-8a4 4 0 0 1 4-4h9", "M15 4l5 5-5 5"] },
+  "sharp-right": { paths: ["M7 3v8l9 9", "M10 20h6v-6"] },
+  uturn: { paths: ["M16 21V9.5a4 4 0 0 0-8 0V16", "M4.5 12.5 8 16l3.5-3.5"] },
+  "exit-right": { paths: ["M9 21v-6.5L16.5 7", "M11 7h5.5v5.5"], faint: ["M9 14.5V4"] },
+  merge: { paths: ["M7 21l5-7V4", "M6.5 9.5 12 4l5.5 5.5"], faint: ["M17 21l-5-7"] },
+  roundabout: { paths: ["M12 21v-4", "M12 17a5 5 0 1 1 5-5h4", "M18.5 9.5 21 12l-2.5 2.5"] },
+  reroute: { paths: ["M19 12a7 7 0 1 1-2.1-5", "M18.5 3.5v4h-4"] },
+};
+
+function ManeuverIcon({ maneuver }: { maneuver: string }) {
+  if (maneuver === "arrive") return <Icon name="pin" size={38} />;
+  // Left-hand moves are the right-hand arrows flipped.
+  const mirrored = maneuver === "left" || maneuver.endsWith("-left");
+  const key = maneuver === "left" ? "right" : maneuver.replace("-left", "-right");
+  const shape = MANEUVER_PATHS[key] ?? MANEUVER_PATHS.straight;
+  return (
+    <svg
+      className="icon maneuver-icon"
+      width={40}
+      height={40}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      style={mirrored ? { transform: "scaleX(-1)" } : undefined}
+    >
+      {shape.faint?.map((d) => <path key={d} d={d} className="maneuver-faint" />)}
+      {shape.paths.map((d) => <path key={d} d={d} />)}
+    </svg>
+  );
+}
+
 export function TurnBanner({ step }: { step: TurnStep }) {
   return (
     <div className="turn-banner">
@@ -211,7 +246,7 @@ export function TurnBanner({ step }: { step: TurnStep }) {
       )}
       <div className="turn-guidance">
         <div className="turn-icon">
-          <Icon name="turn" size={38} mirrored={/\bleft\b/i.test(step.instruction)} />
+          <ManeuverIcon maneuver={step.maneuver ?? maneuverFromText(step.instruction)} />
         </div>
         <div className="turn-copy">
           <span>

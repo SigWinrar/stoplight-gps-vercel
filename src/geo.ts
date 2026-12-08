@@ -208,8 +208,61 @@ export async function searchPlaces(
 /** One lane at a turn: which ways it goes, and whether it's a lane to be in. */
 export type Lane = { dirs: string[]; use: boolean };
 
+/** Which arrow to draw for a step. */
+export type Maneuver =
+  | "straight"
+  | "slight-left"
+  | "left"
+  | "sharp-left"
+  | "slight-right"
+  | "right"
+  | "sharp-right"
+  | "uturn"
+  | "exit-left"
+  | "exit-right"
+  | "merge"
+  | "roundabout"
+  | "arrive"
+  | "reroute";
+
+/** Arrow for a step, from the routing service's maneuver type and direction. */
+export function maneuverFor(type: string, modifier = ""): Maneuver {
+  if (type === "arrive") return "arrive";
+  if (type === "roundabout" || type === "rotary" || type === "roundabout turn") return "roundabout";
+  if (type === "off ramp") return modifier.includes("left") ? "exit-left" : "exit-right";
+  if (type === "on ramp" || type === "merge") return "merge";
+  if (modifier === "uturn") return "uturn";
+  if (type === "fork") return modifier.includes("left") ? "slight-left" : "slight-right";
+  const byModifier: Record<string, Maneuver> = {
+    "sharp left": "sharp-left",
+    left: "left",
+    "slight left": "slight-left",
+    straight: "straight",
+    "slight right": "slight-right",
+    right: "right",
+    "sharp right": "sharp-right",
+  };
+  return byModifier[modifier] ?? "straight";
+}
+
+/** Arrow from written directions (for the built-in sample directions). */
+export function maneuverFromText(instruction: string): Maneuver {
+  const text = instruction.toLowerCase();
+  if (text.includes("u-turn")) return "uturn";
+  if (text.includes("destination")) return "arrive";
+  if (text.includes("roundabout")) return "roundabout";
+  if (text.includes("merge")) return "merge";
+  if (text.includes("exit") || text.includes("ramp")) return text.includes("left") ? "exit-left" : "exit-right";
+  const side = text.includes("left") ? "left" : text.includes("right") ? "right" : null;
+  if (!side) return "straight";
+  if (text.includes("sharp")) return `sharp-${side}`;
+  if (text.includes("slight") || text.includes("keep")) return `slight-${side}`;
+  return side;
+}
+
 export type RouteStep = {
   instruction: string;
+  maneuver: Maneuver;
   street: string;
   /** Meters from the start of the route to where this maneuver happens. */
   at: number;
@@ -365,6 +418,7 @@ function parseRoute(best: any): Route {
     }));
     steps.push({
       instruction: describe(step.maneuver, name),
+      maneuver: maneuverFor(step.maneuver.type, step.maneuver.modifier),
       street:
         (ramp && toward) ||
         name ||
@@ -443,8 +497,8 @@ export function straightRoute(from: LatLng, to: LatLng): Route {
     meters,
     seconds: (meters / 11) * 1, // about 25 mph
     steps: [
-      { instruction: "Start driving", street: "Toward destination", at: 0 },
-      { instruction: "Destination is ahead", street: "Destination", at: meters },
+      { instruction: "Start driving", maneuver: "straight", street: "Toward destination", at: 0 },
+      { instruction: "Destination is ahead", maneuver: "arrive", street: "Destination", at: meters },
     ],
     real: false,
   };

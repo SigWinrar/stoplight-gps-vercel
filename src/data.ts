@@ -3,6 +3,8 @@ export type TurnStep = {
   instruction: string;
   street: string;
   hazard?: string;
+  /** Which arrow to draw (worked out from the instruction if missing). */
+  maneuver?: string;
   /** Lane arrows for the next turn (only when it's close). */
   lanes?: { dirs: string[]; use: boolean }[];
   /** Highway sign, e.g. "EXIT 28B" or "I-5". */
