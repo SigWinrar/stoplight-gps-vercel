@@ -1860,7 +1860,7 @@
   position: absolute;
   z-index: 4;
   left: var(--space-4);
-  bottom: 250px;
+  bottom: 298px; /* above the Demo reroute button */
   width: 52px;
   padding: 5px 0 4px;
   display: flex;
@@ -2050,8 +2050,8 @@
 .reroute-demo-button {
   position: absolute;
   z-index: 4;
-  right: var(--space-4);
-  bottom: 252px;
+  left: var(--space-4);
+  bottom: 246px; /* just above the Simulated / Live GPS button */
   min-height: 40px;
   padding: 0 var(--space-4);
   display: flex;
