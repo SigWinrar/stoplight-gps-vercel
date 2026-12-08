@@ -2165,3 +2165,8 @@
   fill: var(--theme-text-muted);
 }
 
+
+.reroute-choices button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

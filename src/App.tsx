@@ -50,8 +50,11 @@ type Trip = {
 };
 type RerouteReason = "missed" | "closed" | "off-route";
 type Reroute =
-  | { phase: "drift"; reason: RerouteReason; from: LatLng; bearing: number; start: number }
+  // Driving the wrong way along `path` (a real road) after missing a turn.
+  | { phase: "drift"; reason: RerouteReason; path: Route; start: number; duration: number }
   | { phase: "fetch"; reason: RerouteReason; pos: LatLng; bearing: number; avoid?: LatLng };
+/** A turn the demo car is going to miss, and the road it will take instead. */
+type PlannedMiss = { at: number; path: Route | null };
 type Loc = ReturnType<typeof useLocation>;
 
 const SIMULATION_MS = 60_000;
@@ -83,8 +86,7 @@ function appNow() {
   return new Date(DEMO_START === null ? Date.now() : DEMO_START + (Date.now() - LOADED_AT));
 }
 
-const MISSED_TURN_MS = 2600; // how long the car drives the wrong way in the reroute demo
-const MISSED_TURN_METERS = 180;
+const MISSED_TURN_METERS = 250; // how far the car goes the wrong way in the reroute demo
 
 function LiveClock() {
   const [now, setNow] = useState(appNow());
@@ -611,6 +613,19 @@ function upcoming(route: Route, traveled: number) {
   return { next, index, toNext: Math.max(0, next.at - traveled) };
 }
 
+/** The next real turn ahead (not "continue"), far enough away to miss on purpose. */
+function nextTurnAhead(route: Route | null, traveled: number) {
+  if (!route?.real) return null;
+  const index = route.steps.findIndex(
+    (step, i) =>
+      i > 0 &&
+      i < route.steps.length - 1 &&
+      step.at > traveled + 40 &&
+      /^(Turn|Keep|Take|Make)/.test(step.instruction),
+  );
+  return index > 0 ? index : null;
+}
+
 /** A step a little way into the trip, for demo moments (road work, missed turn). */
 function demoStep(route: Route | null, turnsOnly: boolean) {
   if (!route?.real) return null;
@@ -639,6 +654,8 @@ function NavigationScreen({
   rerouting,
   roadWorkStep,
   closure,
+  canMissTurn,
+  demoBusy,
   onDemoReroute,
   onDemoSheet,
   onPromptDone,
@@ -650,6 +667,8 @@ function NavigationScreen({
   rerouting: RerouteReason | null;
   roadWorkStep: number | null;
   closure: LatLng | null;
+  canMissTurn: boolean;
+  demoBusy: boolean;
   onDemoReroute: (reason: "missed" | "closed") => void;
   onDemoSheet: (open: boolean) => void;
   place: Place;
@@ -759,7 +778,7 @@ function NavigationScreen({
         </div>
       )}
       <div className="drive-progress-label">{Math.round(progress * 100)}% of trip</div>
-      {driveMode === "sim" && !rerouting && route?.real && (
+      {driveMode === "sim" && !rerouting && !demoBusy && route?.real && (
         <button className="reroute-demo-button" onClick={() => setDemoSheet(true)}>
           <span aria-hidden="true">↻</span>
           Demo reroute
@@ -769,6 +788,7 @@ function NavigationScreen({
         <BottomSheet title="Demo a reroute" onDismiss={() => setDemoSheet(false)}>
           <div className="reroute-choices">
             <button
+              disabled={!canMissTurn}
               onClick={() => {
                 setDemoSheet(false);
                 onDemoReroute("missed");
@@ -777,7 +797,11 @@ function NavigationScreen({
               <span className="reroute-icon reroute-icon--missed" aria-hidden="true">↱</span>
               <span>
                 <strong>Missed a turn</strong>
-                <small>The car drives past the next turn, then a new route is found.</small>
+                <small>
+                  {canMissTurn
+                    ? "At the next turn, the car keeps going straight, then a new route is found."
+                    : "No turns left on this route to miss."}
+                </small>
               </span>
             </button>
             <button
@@ -949,6 +973,7 @@ export default function App() {
   const [demoPaused, setDemoPaused] = useState(false);
   const [driftTick, setDriftTick] = useState(0);
   const missedTurnDone = useRef(false);
+  const [plannedMiss, setPlannedMiss] = useState<PlannedMiss | null>(null);
   const offRouteCount = useRef(0);
   const loc = useLocation();
   const [trip, setTrip] = useState<Trip | null>(null);
@@ -1007,17 +1032,14 @@ export default function App() {
   const progress = route
     ? Math.min(traveled / (route.meters || 1), 1)
     : Math.min(elapsed / SIMULATION_MS, 1);
-  // Rerouting demo: the car keeps going straight past the turn for a moment.
+  // Rerouting demo: after missing the turn, the car follows the real road it ended up on.
   const driftCar =
     reroute?.phase === "drift"
-      ? {
-          pos: moveAlong(
-            reroute.from,
-            reroute.bearing,
-            Math.min(1, (Date.now() - reroute.start) / MISSED_TURN_MS) * MISSED_TURN_METERS,
-          ),
-          bearing: reroute.bearing,
-        }
+      ? pointAlong(
+          reroute.path,
+          Math.min(1, (Date.now() - reroute.start) / reroute.duration) *
+            Math.min(reroute.path.meters, MISSED_TURN_METERS),
+        )
       : reroute?.phase === "fetch"
         ? { pos: reroute.pos, bearing: reroute.bearing }
         : null;
@@ -1058,46 +1080,76 @@ export default function App() {
     [route, driveMode, rerouted],
   );
 
-  // Rerouting demo: start the car a short way before the turn it will miss.
+  /**
+   * Plan to miss the turn at `stepIndex`: work out the real road straight through
+   * that intersection (the routing service follows actual streets), so the car
+   * drives somewhere believable instead of off the road.
+   */
+  const planMissedTurn = (stepIndex: number) => {
+    if (!route) return;
+    const at = route.steps[stepIndex].at;
+    const turnPoint = pointAlong(route, at).pos;
+    const heading = pointAlong(route, Math.max(0, at - 20)).bearing;
+    const ahead = moveAlong(turnPoint, heading, MISSED_TURN_METERS + 50);
+    setPlannedMiss({ at, path: null });
+    getRoute(turnPoint, ahead, undefined, { startBearing: heading })
+      .then((found) => {
+        const { alternatives: _skip, ...path } = found;
+        // Only use it if it really heads on from the turn (not a long detour).
+        return path.meters < MISSED_TURN_METERS * 3 ? path : straightRoute(turnPoint, ahead);
+      })
+      .catch(() => straightRoute(turnPoint, ahead))
+      .then((path) => setPlannedMiss((current) => (current?.at === at ? { at, path } : current)));
+  };
+
+  // Rerouting demo page: start a short way before the first turn, and plan to miss it.
   const demoStarted = useRef(false);
   useEffect(() => {
     if (DEMO !== "reroute" || demoStarted.current || !route || screen !== "navigation") return;
     demoStarted.current = true;
-    const step = demoStep(route, true);
-    const missAt = step !== null ? route.steps[step].at : route.meters * 0.4;
-    const startAt = Math.max(0, missAt / route.meters - 0.1);
+    missedTurnDone.current = true;
+    const step = nextTurnAhead(route, route.meters * 0.12) ?? nextTurnAhead(route, 0);
+    if (step === null) return;
+    const startAt = Math.max(0, route.steps[step].at / route.meters - 0.1);
     setElapsed(startAt * SIMULATION_MS);
+    planMissedTurn(step);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, screen]);
 
-  // Rerouting demo: miss the first real turn a little way into the trip.
+  // At the planned turn: wait for the wrong-way road if it's still loading, then take it.
   useEffect(() => {
-    if (DEMO !== "reroute" || missedTurnDone.current || !route || driveMode !== "sim") return;
-    if (screen !== "navigation" || reroute) return;
-    const step = demoStep(route, true);
-    const missAt = step !== null ? route.steps[step].at : route.meters * 0.4;
-    if (traveled < missAt) return;
-    missedTurnDone.current = true;
+    if (!plannedMiss || !route || screen !== "navigation" || driveMode !== "sim" || reroute) return;
+    if (traveled < plannedMiss.at) return;
+    if (!plannedMiss.path) {
+      setDemoPaused(true); // hold at the turn for a moment
+      return;
+    }
+    const path = plannedMiss.path;
+    setPlannedMiss(null);
+    setDemoPaused(false);
+    const meters = Math.min(path.meters, MISSED_TURN_METERS);
     setReroute({
       phase: "drift",
       reason: "missed",
-      from: pointAlong(route, missAt).pos,
-      bearing: pointAlong(route, Math.max(0, missAt - 15)).bearing,
+      path,
       start: Date.now(),
+      duration: Math.min(4500, Math.max(2200, meters * 12)),
     });
-  }, [traveled, route, driveMode, screen, reroute]);
+  }, [traveled, plannedMiss, route, screen, driveMode, reroute]);
 
-  // Animate the wrong-way drive, then look for a new route.
+  // Clear any tip card while rerouting, so the banner has the driver's attention.
+  useEffect(() => {
+    if (reroute) setPrompt(null);
+  }, [reroute]);
+
+  // Animate the wrong-way drive, then look for a new route from where the car ended up.
   useEffect(() => {
     if (reroute?.phase !== "drift") return;
     const timer = window.setInterval(() => {
       setDriftTick((tick) => tick + 1);
-      if (Date.now() - reroute.start >= MISSED_TURN_MS) {
-        setReroute({
-          phase: "fetch",
-          reason: reroute.reason,
-          pos: moveAlong(reroute.from, reroute.bearing, MISSED_TURN_METERS),
-          bearing: reroute.bearing,
-        });
+      if (Date.now() - reroute.start >= reroute.duration) {
+        const end = pointAlong(reroute.path, Math.min(reroute.path.meters, MISSED_TURN_METERS));
+        setReroute({ phase: "fetch", reason: reroute.reason, pos: end.pos, bearing: end.bearing });
       }
     }, 100);
     return () => window.clearInterval(timer);
@@ -1131,9 +1183,11 @@ export default function App() {
     );
     const avoid = reroute.avoid;
     Promise.all([
-      getRoute(reroute.pos, to, controller.signal, { alternatives: Boolean(avoid) }).catch(() =>
-        straightRoute(reroute.pos, to),
-      ),
+      getRoute(reroute.pos, to, controller.signal, {
+        alternatives: Boolean(avoid),
+        // Keep going the way the car is facing (live GPS without a heading: any way).
+        startBearing: reroute.reason === "off-route" && !loc.heading ? undefined : reroute.bearing,
+      }).catch(() => straightRoute(reroute.pos, to)),
       minimum,
     ]).then(([found]) => {
       if (controller.signal.aborted) return;
@@ -1216,6 +1270,7 @@ export default function App() {
     setReroute(null);
     setClosure(null);
     setRerouted(false);
+    setPlannedMiss(null);
     setDemoPaused(false);
     setPrompt(null);
     setScreen("navigation");
@@ -1224,6 +1279,7 @@ export default function App() {
   const returnHome = () => {
     setElapsed(0);
     setReroute(null);
+    setPlannedMiss(null);
     setClosure(null);
     setPrompt(null);
     setSafety("closed");
@@ -1280,18 +1336,15 @@ export default function App() {
             rerouting={reroute?.reason ?? null}
             roadWorkStep={roadWorkStep}
             closure={closure}
+            canMissTurn={nextTurnAhead(route, traveled) !== null}
+            demoBusy={plannedMiss !== null}
             onDemoSheet={setDemoPaused}
             onDemoReroute={(reason) => {
               if (!route || !car) return;
               if (reason === "missed") {
-                // Keep driving straight past the turn.
-                setReroute({
-                  phase: "drift",
-                  reason,
-                  from: car.pos,
-                  bearing: car.bearing,
-                  start: Date.now(),
-                });
+                // Drive on to the next turn as normal, then miss it.
+                const step = nextTurnAhead(route, traveled);
+                if (step !== null) planMissedTurn(step);
               } else {
                 // Construction a little way ahead on the route: stop and find a way around.
                 const blocked = pointAlong(route, Math.min(traveled + 250, route.meters * 0.95)).pos;

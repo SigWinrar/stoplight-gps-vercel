@@ -311,13 +311,16 @@ async function fetchRoute(
   withSpeeds: boolean,
   alternatives: boolean,
   signal?: AbortSignal,
+  startBearing?: number,
 ) {
   const url =
     `https://router.project-osrm.org/route/v1/driving/` +
     `${from.lng},${from.lat};${to.lng},${to.lat}` +
     `?overview=full&geometries=geojson&steps=true` +
     (withSpeeds ? "&annotations=maxspeed" : "") +
-    (alternatives ? "&alternatives=true" : "");
+    (alternatives ? "&alternatives=true" : "") +
+    // Start off in the direction you're already heading (no instant U-turn).
+    (startBearing !== undefined ? `&bearings=${Math.round((startBearing + 360) % 360)},60;` : "");
   return fetch(url, { signal });
 }
 
@@ -326,11 +329,15 @@ export async function getRoute(
   from: LatLng,
   to: LatLng,
   signal?: AbortSignal,
-  options: { alternatives?: boolean } = {},
+  options: { alternatives?: boolean; startBearing?: number } = {},
 ): Promise<Route> {
   const alternatives = Boolean(options.alternatives);
   // (The free OSRM server has no speed limits; those come from useSpeedLimit below.)
-  const response = await fetchRoute(from, to, false, alternatives, signal);
+  let response = await fetchRoute(from, to, false, alternatives, signal, options.startBearing);
+  // If no road leaves in that direction, ask again without it.
+  if (!response.ok && options.startBearing !== undefined) {
+    response = await fetchRoute(from, to, false, alternatives, signal);
+  }
   if (!response.ok) throw new Error(`Routing failed (${response.status})`);
   const data = await response.json();
   if (!data.routes?.length) throw new Error("No route found");
