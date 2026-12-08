@@ -1920,3 +1920,74 @@
 .location-help li {
   margin-bottom: var(--space-1);
 }
+
+/* ---------------------------------------------------------------------------
+   Real phones and tablets (class set in index.html): full screen, no pretend
+   phone. The app's own 48px status-bar area is tucked under the real one, so
+   everything sits just below the phone's notch or the browser bar.
+   ------------------------------------------------------------------------- */
+.is-device,
+.is-device body {
+  height: 100%;
+  background: #000;
+  overscroll-behavior: none;
+}
+
+.is-device body {
+  touch-action: manipulation;
+}
+
+.is-device .app-shell {
+  display: block;
+  min-height: 100dvh;
+  background: #000;
+}
+
+.is-device .phone {
+  position: fixed;
+  top: calc(max(env(safe-area-inset-top, 0px), var(--space-3)) - var(--status-height));
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: auto;
+  height: auto;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.is-device .phone::before,
+.is-device .status-bar,
+.is-device .home-indicator {
+  display: none;
+}
+
+/* Keep bottom panels clear of the iPhone home bar when opened from the Home Screen. */
+.is-device .home-actions {
+  padding-bottom: max(var(--space-8), calc(env(safe-area-inset-bottom, 0px) + var(--space-4)));
+}
+
+.is-device .route-card,
+.is-device .bottom-sheet {
+  padding-bottom: max(var(--space-8), calc(env(safe-area-inset-bottom, 0px) + var(--space-4)));
+}
+
+.is-device .arrival-card {
+  padding-bottom: max(var(--space-8), calc(env(safe-area-inset-bottom, 0px) + var(--space-4)));
+}
+
+.is-device .trip-bar {
+  padding-bottom: max(var(--space-6), calc(env(safe-area-inset-bottom, 0px) + var(--space-2)));
+}
+
+.is-device .results-list {
+  padding-bottom: max(var(--space-10), calc(env(safe-area-inset-bottom, 0px) + var(--space-6)));
+}
+
+/* Notch on the side in landscape. */
+.is-device .home-brand,
+.is-device .page-heading,
+.is-device .preview-heading {
+  margin-left: env(safe-area-inset-left, 0px);
+}
