@@ -1,0 +1,349 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+// Real-world map helpers: your location, address search, and driving routes.
+// Uses free public services (no account or API key needed):
+// - Address search: OpenStreetMap Nominatim
+// - Driving routes: OSRM demo server
+// They're fine for a class prototype, not for heavy real-world use.
+
+export type LatLng = { lat: number; lng: number };
+
+/** Used until (or unless) the phone shares its location. */
+export const FALLBACK_ORIGIN: LatLng = { lat: 32.7157, lng: -117.1611 };
+export const FALLBACK_LABEL = "downtown San Diego";
+
+const METERS_PER_MILE = 1609.344;
+
+export const toMiles = (meters: number) => meters / METERS_PER_MILE;
+
+export function formatMiles(meters: number) {
+  const miles = toMiles(meters);
+  return `${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi`;
+}
+
+/** Distance to the next turn, the way car navigation says it. */
+export function formatStepDistance(meters: number) {
+  const feet = meters * 3.28084;
+  if (feet < 1000) return `${Math.max(50, Math.round(feet / 50) * 50)} ft`;
+  return `${toMiles(meters).toFixed(1)} mi`;
+}
+
+/** Straight-line distance in meters. */
+export function haversine(a: LatLng, b: LatLng) {
+  const R = 6371000;
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLng = (b.lng - a.lng) * rad;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+// ---------------------------------------------------------------------------
+// Location
+
+export type LocationStatus = "off" | "asking" | "live" | "denied" | "unsupported";
+
+/**
+ * The phone's live position. Only asks for permission when `request()` is
+ * called, or straight away if the person already allowed it before.
+ */
+export function useLocation() {
+  const [position, setPosition] = useState<LatLng | null>(null);
+  const [heading, setHeading] = useState<number | null>(null);
+  const [status, setStatus] = useState<LocationStatus>(
+    "geolocation" in navigator ? "off" : "unsupported",
+  );
+  const watchId = useRef<number | null>(null);
+
+  const request = useCallback(() => {
+    if (!("geolocation" in navigator) || watchId.current !== null) return;
+    setStatus("asking");
+    watchId.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        setPosition({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        if (pos.coords.heading !== null && !Number.isNaN(pos.coords.heading)) {
+          setHeading(pos.coords.heading);
+        }
+        setStatus("live");
+      },
+      (error) => {
+        if (error.code === error.PERMISSION_DENIED) {
+          setStatus("denied");
+          if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current);
+          watchId.current = null;
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 },
+    );
+  }, []);
+
+  // Start on its own only if permission was already given earlier.
+  useEffect(() => {
+    navigator.permissions
+      ?.query({ name: "geolocation" as PermissionName })
+      .then((result) => {
+        if (result.state === "granted") request();
+      })
+      .catch(() => {});
+    return () => {
+      if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current);
+    };
+  }, [request]);
+
+  return { position, heading, status, request };
+}
+
+// ---------------------------------------------------------------------------
+// Address search (OpenStreetMap Nominatim)
+
+export type SearchResult = {
+  id: string;
+  name: string;
+  address: string;
+  category: string;
+  lat: number;
+  lng: number;
+};
+
+type NominatimRow = {
+  place_id: number;
+  name?: string;
+  display_name: string;
+  type?: string;
+  lat: string;
+  lon: string;
+};
+
+/** One search request limited to a box `box` degrees around `near`. */
+async function searchBox(
+  query: string,
+  near: LatLng,
+  box: number,
+  bounded: boolean,
+  signal?: AbortSignal,
+): Promise<NominatimRow[]> {
+  const params = new URLSearchParams({
+    q: query,
+    format: "jsonv2",
+    limit: "20",
+    viewbox: [near.lng - box, near.lat + box, near.lng + box, near.lat - box].join(","),
+    bounded: bounded ? "1" : "0",
+  });
+  const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
+    signal,
+    headers: { "Accept-Language": "en" },
+  });
+  if (!response.ok) throw new Error(`Search failed (${response.status})`);
+  return response.json();
+}
+
+const wait = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    });
+  });
+
+/**
+ * Searches close to you first (about 15 miles around). Only if there are
+ * hardly any matches nearby does it search everywhere, so a city or
+ * landmark name still works. Closest results always come first.
+ */
+export async function searchPlaces(
+  query: string,
+  near: LatLng,
+  signal?: AbortSignal,
+): Promise<SearchResult[]> {
+  let rows = await searchBox(query, near, 0.22, true, signal);
+  if (rows.length < 3) {
+    // OpenStreetMap asks for at most one search per second.
+    await wait(1100, signal);
+    const wider = await searchBox(query, near, 1.5, false, signal);
+    const seen = new Set(rows.map((row) => row.place_id));
+    rows = [...rows, ...wider.filter((row) => !seen.has(row.place_id))];
+  }
+
+  return rows
+    .map((row) => {
+      const parts = row.display_name.split(", ");
+      const name = row.name || parts[0];
+      const rest = parts.filter((part) => part !== name);
+      return {
+        id: `osm-${row.place_id}`,
+        name,
+        address: rest.slice(0, 3).join(", "),
+        category: (row.type ?? "place").replace(/_/g, " "),
+        lat: Number(row.lat),
+        lng: Number(row.lon),
+      };
+    })
+    .sort((a, b) => haversine(near, a) - haversine(near, b))
+    .slice(0, 8);
+}
+
+// ---------------------------------------------------------------------------
+// Driving routes (OSRM)
+
+export type RouteStep = {
+  instruction: string;
+  street: string;
+  /** Meters from the start of the route to where this maneuver happens. */
+  at: number;
+};
+
+export type Route = {
+  /** [lat, lng] points along the road. */
+  line: [number, number][];
+  /** Meters from the start to each point in `line`. */
+  along: number[];
+  meters: number;
+  seconds: number;
+  steps: RouteStep[];
+  /** False when the routing service couldn't be reached and this is a guess. */
+  real: boolean;
+};
+
+function cumulative(line: [number, number][]) {
+  const along = [0];
+  for (let i = 1; i < line.length; i += 1) {
+    const [aLat, aLng] = line[i - 1];
+    const [bLat, bLng] = line[i];
+    along.push(along[i - 1] + haversine({ lat: aLat, lng: aLng }, { lat: bLat, lng: bLng }));
+  }
+  return along;
+}
+
+function describe(maneuver: { type: string; modifier?: string; exit?: number }, street: string) {
+  const { type, modifier = "", exit } = maneuver;
+  const way = modifier;
+  switch (type) {
+    case "depart":
+      return "Start driving";
+    case "arrive":
+      return "Destination is ahead";
+    case "merge":
+      return "Merge onto";
+    case "on ramp":
+      return "Take the ramp";
+    case "off ramp":
+      return way.includes("left") ? "Take the exit on the left" : "Take the exit";
+    case "fork":
+      return way.includes("left") ? "Keep left" : "Keep right";
+    case "roundabout":
+    case "rotary":
+      return exit ? `At the roundabout, take exit ${exit}` : "Enter the roundabout";
+    case "end of road":
+      return way ? `Turn ${way}` : "Turn";
+    case "continue":
+    case "new name":
+      return way === "straight" || !way ? "Continue straight" : `Keep ${way.replace("slight ", "")}`;
+    default:
+      if (way === "uturn") return "Make a U-turn";
+      if (way === "straight") return street ? "Continue straight" : "Continue";
+      return way ? `Turn ${way}` : "Continue";
+  }
+}
+
+export async function getRoute(from: LatLng, to: LatLng, signal?: AbortSignal): Promise<Route> {
+  const url =
+    `https://router.project-osrm.org/route/v1/driving/` +
+    `${from.lng},${from.lat};${to.lng},${to.lat}` +
+    `?overview=full&geometries=geojson&steps=true`;
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`Routing failed (${response.status})`);
+  const data = await response.json();
+  const best = data.routes?.[0];
+  if (!best) throw new Error("No route found");
+
+  const line: [number, number][] = best.geometry.coordinates.map(
+    ([lng, lat]: [number, number]) => [lat, lng],
+  );
+  const along = cumulative(line);
+
+  const steps: RouteStep[] = [];
+  let distanceSoFar = 0;
+  for (const step of best.legs[0].steps) {
+    const street = step.name || step.ref || "";
+    steps.push({
+      instruction: describe(step.maneuver, street),
+      street: street || (step.maneuver.type === "arrive" ? "Destination" : "Unnamed road"),
+      at: distanceSoFar,
+    });
+    distanceSoFar += step.distance;
+  }
+
+  return { line, along, meters: best.distance, seconds: best.duration, steps, real: true };
+}
+
+/** A straight line, used only when the routing service can't be reached. */
+export function straightRoute(from: LatLng, to: LatLng): Route {
+  const line: [number, number][] = [
+    [from.lat, from.lng],
+    [to.lat, to.lng],
+  ];
+  const meters = haversine(from, to) * 1.3;
+  return {
+    line,
+    along: [0, meters],
+    meters,
+    seconds: (meters / 11) * 1, // about 25 mph
+    steps: [
+      { instruction: "Start driving", street: "Toward destination", at: 0 },
+      { instruction: "Destination is ahead", street: "Destination", at: meters },
+    ],
+    real: false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Positions along a route
+
+/** The point `meters` into the route, plus the direction of travel there. */
+export function pointAlong(route: Route, meters: number): { pos: LatLng; bearing: number } {
+  const { line, along } = route;
+  const total = along[along.length - 1] || 0;
+  const d = Math.max(0, Math.min(meters * (total / (route.meters || total || 1)), total));
+  let i = 1;
+  while (i < along.length - 1 && along[i] < d) i += 1;
+  const [aLat, aLng] = line[i - 1];
+  const [bLat, bLng] = line[Math.min(i, line.length - 1)];
+  const span = along[i] - along[i - 1] || 1;
+  const t = Math.max(0, Math.min((d - along[i - 1]) / span, 1));
+  return {
+    pos: { lat: aLat + (bLat - aLat) * t, lng: aLng + (bLng - aLng) * t },
+    bearing: bearing({ lat: aLat, lng: aLng }, { lat: bLat, lng: bLng }),
+  };
+}
+
+/** How far along the route (in route meters) a real position is. */
+export function metersAlong(route: Route, pos: LatLng) {
+  const { line, along } = route;
+  const cosLat = Math.cos((pos.lat * Math.PI) / 180);
+  let best = { dist: Infinity, at: 0 };
+  for (let i = 1; i < line.length; i += 1) {
+    const ax = line[i - 1][1] * cosLat, ay = line[i - 1][0];
+    const bx = line[i][1] * cosLat, by = line[i][0];
+    const px = pos.lng * cosLat, py = pos.lat;
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy || 1e-12;
+    const t = Math.max(0, Math.min(((px - ax) * dx + (py - ay) * dy) / len2, 1));
+    const qx = ax + dx * t, qy = ay + dy * t;
+    const dist = Math.hypot(px - qx, py - qy);
+    if (dist < best.dist) best = { dist, at: along[i - 1] + (along[i] - along[i - 1]) * t };
+  }
+  const total = along[along.length - 1] || 1;
+  return (best.at / total) * route.meters;
+}
+
+export function bearing(a: LatLng, b: LatLng) {
+  const rad = Math.PI / 180;
+  const y = Math.sin((b.lng - a.lng) * rad) * Math.cos(b.lat * rad);
+  const x =
+    Math.cos(a.lat * rad) * Math.sin(b.lat * rad) -
+    Math.sin(a.lat * rad) * Math.cos(b.lat * rad) * Math.cos((b.lng - a.lng) * rad);
+  return (Math.atan2(y, x) / rad + 360) % 360;
+}
