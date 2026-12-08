@@ -43,7 +43,13 @@ export function haversine(a: LatLng, b: LatLng) {
 // ---------------------------------------------------------------------------
 // Location
 
-export type LocationStatus = "off" | "asking" | "live" | "denied" | "unsupported";
+export type LocationStatus =
+  | "off"
+  | "asking"
+  | "live"
+  | "denied"
+  | "unavailable"
+  | "unsupported";
 
 /**
  * The phone's live position. Only asks for permission when `request()` is
@@ -69,10 +75,21 @@ export function useLocation() {
         setStatus("live");
       },
       (error) => {
-        if (error.code === error.PERMISSION_DENIED) {
-          setStatus("denied");
+        const stop = () => {
           if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current);
           watchId.current = null;
+        };
+        if (error.code === error.PERMISSION_DENIED) {
+          setStatus("denied");
+          stop();
+        } else {
+          // No GPS fix (indoors, timed out...). Keep the last known spot if there is one;
+          // otherwise let the person try again.
+          setStatus((current) => {
+            if (current === "live") return current;
+            stop();
+            return "unavailable";
+          });
         }
       },
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 },

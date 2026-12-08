@@ -80,21 +80,63 @@ function BackButton({ label, onClick }: { label: string; onClick: () => void }) 
   );
 }
 
-function LocationButton({ status, onClick }: { status: LocationStatus; onClick: () => void }) {
+function LocationButton({
+  status,
+  onClick,
+  onHelp,
+}: {
+  status: LocationStatus;
+  onClick: () => void;
+  onHelp: () => void;
+}) {
   if (status === "live" || status === "unsupported") return null;
   return (
     <button
-      className="location-button"
-      onClick={onClick}
-      disabled={status === "asking" || status === "denied"}
+      className={`location-button ${status === "denied" ? "is-blocked" : ""}`}
+      onClick={status === "denied" ? onHelp : onClick}
+      disabled={status === "asking"}
     >
       <span className="location-button-dot" aria-hidden="true" />
       {status === "asking"
         ? "Finding you…"
         : status === "denied"
-          ? "Location is off"
-          : "Use my location"}
+          ? "Location blocked · How to fix"
+          : status === "unavailable"
+            ? "Couldn't find you · Try again"
+            : "Use my location"}
     </button>
+  );
+}
+
+/** Steps to turn location back on when the phone or browser blocked it. */
+function LocationHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <BottomSheet title="Turn on location" onDismiss={onClose}>
+      <div className="location-help">
+        <p>Your phone blocked location for this site, so it can't ask again by itself.</p>
+        <strong>iPhone (Safari)</strong>
+        <ol>
+          <li>Settings → Privacy &amp; Security → Location Services: turn it on.</li>
+          <li>On that same screen, tap Safari Websites → While Using the App.</li>
+          <li>Back in Safari, tap the page menu (aA or ☰) in the address bar → Website Settings → Location → Allow.</li>
+        </ol>
+        <strong>iPhone (Chrome)</strong>
+        <ol>
+          <li>Settings → Privacy &amp; Security → Location Services → Chrome → While Using the App.</li>
+        </ol>
+        <strong>Android (Chrome)</strong>
+        <ol>
+          <li>Tap the icon left of the web address → Permissions → Location → Allow.</li>
+          <li>Make sure the phone's own Location is on (swipe down from the top).</li>
+        </ol>
+        <p>
+          Opened this from Instagram, Discord or another app? Open it in Safari or Chrome instead:
+          those apps often block location.
+        </p>
+        <p>Then reload this page and tap Use my location.</p>
+      </div>
+      <PrimaryButton onClick={() => window.location.reload()}>Reload page</PrimaryButton>
+    </BottomSheet>
   );
 }
 
@@ -132,6 +174,7 @@ function HomeScreen({
   }
 
   const [finding, setFinding] = useState<string | null>(null);
+  const [locationHelp, setLocationHelp] = useState(false);
   const pick = async (chip: (typeof chips)[number]) => {
     const saved = places.find((place) => place.id === chip.placeId)!;
     if (!chip.nearest) return onPlace(saved);
@@ -162,7 +205,11 @@ function HomeScreen({
           label="Map around your location. Drag to move, pinch to zoom."
           recenterTop={196}
         />
-        <LocationButton status={loc.status} onClick={loc.request} />
+        <LocationButton
+          status={loc.status}
+          onClick={loc.request}
+          onHelp={() => setLocationHelp(true)}
+        />
       </div>
       <div className="home-brand">
         <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
@@ -199,6 +246,7 @@ function HomeScreen({
           No account. Your trips stay on this phone.
         </div>
       </section>
+      {locationHelp && <LocationHelp onClose={() => setLocationHelp(false)} />}
     </main>
   );
 }
