@@ -39,7 +39,7 @@
   --theme-border: var(--color-border);
 
   /* Type scale */
-  --font-family: "Roboto Variable", "Roboto", "Arial", sans-serif;
+  --font-family: "Roboto", "Arial", sans-serif;
   --font-size-maneuver: 28px;
   --font-size-street: 20px;
   --font-size-title: 24px;
@@ -178,22 +178,8 @@
   isolation: isolate;
 }
 
-/* Laptops and projectors: always show the full phone frame, scaled down to fit
-   the window (App.tsx sets --phone-scale), instead of stretching to full width. */
-.app-shell {
-  position: relative;
-  height: 100dvh;
-  overflow: hidden;
-}
-
-@media (min-width: 480px) {
+@media (min-width: 480px) and (min-height: 900px) {
   .phone {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    max-height: none;
-    transform: translate(-50%, -50%) scale(var(--phone-scale, 1));
-    transform-origin: center;
     border: var(--phone-border) solid var(--color-black);
     border-radius: var(--phone-radius);
     box-shadow: var(--shadow-phone);
@@ -213,24 +199,10 @@
   }
 }
 
-/* Real phones: fill the screen and use the phone's own status bar and home
-   indicator. The frame is shifted up by the fake status bar's extra height so
-   every absolutely positioned element keeps its spacing. */
-@media (max-width: 479px) {
-  .app-shell {
-    display: block;
-  }
-
+@media (max-width: 392px), (max-height: 851px) {
   .phone {
-    top: -36px;
     width: 100vw;
-    height: calc(100dvh + 36px);
-    max-height: none;
-  }
-
-  .status-bar,
-  .home-indicator {
-    display: none;
+    height: 100dvh;
   }
 }
 
@@ -1070,7 +1042,7 @@
 .route-stats {
   margin: var(--space-6) var(--space-0);
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .route-stats > div {
@@ -1086,8 +1058,7 @@
 }
 
 .route-stats strong {
-  font-size: var(--font-size-title);
-  white-space: nowrap;
+  font-size: var(--font-size-maneuver);
 }
 
 .route-stats span {
@@ -1492,9 +1463,4 @@
   font-size: var(--font-size-body);
   font-weight: var(--font-weight-bold);
   text-align: left;
-}
-
-/* Maneuver arrow matches the instruction: left turns mirror the right-turn arrow. */
-.turn-icon--left .icon {
-  transform: scaleX(-1);
 }

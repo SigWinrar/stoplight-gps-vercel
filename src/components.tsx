@@ -1,7 +1,7 @@
 import type { FormEvent, ReactNode } from "react";
 import type { Place, TurnStep } from "./data";
 
-type IconName = "search" | "close" | "pin" | "turn" | "straight" | "arrive";
+type IconName = "search" | "close" | "pin" | "turn";
 
 function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
   const paths = {
@@ -27,18 +27,6 @@ function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
       <>
         <path d="M5 17h7a5 5 0 0 0 5-5V5" />
         <path d="m13 9 4-4 4 4" />
-      </>
-    ),
-    straight: (
-      <>
-        <path d="M12 20V5" />
-        <path d="m7 10 5-5 5 5" />
-      </>
-    ),
-    arrive: (
-      <>
-        <path d="M12 21s6-5.4 6-11a6 6 0 1 0-12 0c0 5.6 6 11 6 11Z" />
-        <circle cx="12" cy="10" r="2" />
       </>
     ),
   };
@@ -147,16 +135,7 @@ export function SuggestionChip({
   );
 }
 
-/** Picks the maneuver arrow from the wording of the instruction. */
-function maneuver(instruction: string): { icon: IconName; left: boolean } {
-  const text = instruction.toLowerCase();
-  if (text.includes("destination")) return { icon: "arrive", left: false };
-  if (/continue|head|straight|follow|merge|take the ramp/.test(text)) return { icon: "straight", left: false };
-  return { icon: "turn", left: /left/.test(text) };
-}
-
 export function TurnBanner({ step }: { step: TurnStep }) {
-  const arrow = maneuver(step.instruction);
   return (
     <div className="turn-banner">
       {step.hazard && (
@@ -166,8 +145,8 @@ export function TurnBanner({ step }: { step: TurnStep }) {
         </div>
       )}
       <div className="turn-guidance">
-        <div className={`turn-icon ${arrow.left ? "turn-icon--left" : ""}`}>
-          <Icon name={arrow.icon} size={38} />
+        <div className="turn-icon">
+          <Icon name="turn" size={38} />
         </div>
         <div className="turn-copy">
           <span>{step.distance}</span>

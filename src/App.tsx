@@ -20,48 +20,6 @@ type SafetyState = "closed" | "mode" | "sent";
 
 const SIMULATION_MS = 60_000;
 const FUEL_LEVEL = 18;
-const DEFAULT_RECENTS = ["balboa", "work", "gas"];
-const THEMES: Theme[] = ["true-black", "amber", "low-blue"];
-
-/** localStorage can be missing or blocked (private mode, embedded previews), so every access is guarded. */
-const storage = {
-  get<T>(key: string, fallback: T): T {
-    try {
-      const raw = window.localStorage.getItem(`stoplight:${key}`);
-      return raw === null ? fallback : (JSON.parse(raw) as T);
-    } catch {
-      return fallback;
-    }
-  },
-  set(key: string, value: unknown) {
-    try {
-      window.localStorage.setItem(`stoplight:${key}`, JSON.stringify(value));
-    } catch {
-      /* storage unavailable: the app still works, it just won't remember */
-    }
-  },
-};
-
-function formatClock(date: Date) {
-  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-type Route = { demo: boolean; forcedTime: string | null; safetyDemo: boolean };
-
-/**
- * Demo routes work as plain hashes (#demo, #flow-1, #flow-2, #flow-3), which every host supports,
- * and as query strings or a /demo path (?demo, ?time=17:00, ?flow=3) on hosts like Vercel.
- */
-function readRoute(): Route {
-  const params = new URLSearchParams(window.location.search);
-  const hash = window.location.hash.slice(1);
-  const onDemoPath = /\/demo\/?$/.test(window.location.pathname) || params.has("demo");
-  return {
-    demo: hash === "demo" || (!hash && onDemoPath),
-    forcedTime: hash === "flow-2" ? "17:00" : hash ? null : params.get("time"),
-    safetyDemo: hash === "flow-3" || (!hash && params.get("flow") === "3"),
-  };
-}
 
 function LiveClock() {
   const [now, setNow] = useState(new Date());
@@ -71,7 +29,7 @@ function LiveClock() {
   }, []);
   return (
     <span>
-      {formatClock(now)}
+      {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
     </span>
   );
 }
@@ -100,35 +58,27 @@ function BackButton({ label, onClick }: { label: string; onClick: () => void }) 
 }
 
 function HomeScreen({
-  forcedTime,
   onSearch,
   onPlace,
 }: {
-  forcedTime: string | null;
   onSearch: () => void;
   onPlace: (place: Place) => void;
 }) {
+  const params = new URLSearchParams(window.location.search);
+  const forcedTime = params.get("time");
   const hour = forcedTime
     ? Number(forcedTime.split(":")[0])
     : new Date().getHours();
   const isFiveOverride = forcedTime === "17:00";
-  const chips: { label: string; placeId: string; tone: "green" | "yellow" | "red" }[] = [];
+  const chips: { label: string; placeId: string; tone: "green" | "yellow" | "red" }[] = [
+    { label: "it's 5:00 work", placeId: "work", tone: "green" },
+  ];
 
-  if ((hour >= 6 && hour < 11) || isFiveOverride) {
-    chips.push({
-      label: isFiveOverride ? "It's 5:00 - Work" : "Morning drive · Work",
-      placeId: "work",
-      tone: "green",
-    });
-  }
   if (hour >= 15 && hour < 19 && !isFiveOverride) {
     chips.push({ label: "Gym soon?", placeId: "gym", tone: "yellow" });
   }
   if (FUEL_LEVEL < 25) {
     chips.push({ label: "Low on gas?", placeId: "gas", tone: "red" });
-  }
-  if (!chips.some((chip) => chip.placeId === "work") && chips.length < 2) {
-    chips.unshift({ label: "Work", placeId: "work", tone: "green" });
   }
 
   return (
@@ -170,24 +120,21 @@ function HomeScreen({
 }
 
 function SearchScreen({
-  recentIds,
   onBack,
   onPlace,
 }: {
-  recentIds: string[];
   onBack: () => void;
   onPlace: (place: Place) => void;
 }) {
   const [query, setQuery] = useState("");
+  const recentIds = ["balboa", "work", "gas"];
   const shownPlaces = query.trim()
     ? places.filter((place) =>
         `${place.name} ${place.address} ${place.category}`
           .toLowerCase()
           .includes(query.trim().toLowerCase()),
       )
-    : recentIds
-        .map((id) => places.find((place) => place.id === id))
-        .filter((place): place is Place => Boolean(place));
+    : recentIds.map((id) => places.find((place) => place.id === id)!);
 
   return (
     <main className="search-screen">
@@ -198,16 +145,9 @@ function SearchScreen({
           <strong>Search</strong>
         </div>
       </div>
-      <SearchBar
-        value={query}
-        onChange={setQuery}
-        onSubmit={() => shownPlaces[0] && onPlace(shownPlaces[0])}
-        autoFocus
-      />
+      <SearchBar value={query} onChange={setQuery} autoFocus />
       <div className="results-heading">
-        {query.trim()
-          ? `${shownPlaces.length} ${shownPlaces.length === 1 ? "RESULT" : "RESULTS"}`
-          : "RECENT PLACES"}
+        {query.trim() ? `${shownPlaces.length} RESULTS` : "RECENT PLACES"}
       </div>
       <div className="results-list">
         {shownPlaces.map((place) => (
@@ -226,21 +166,18 @@ function SearchScreen({
 
 function RoutePreview({
   place,
-  backLabel,
   onBack,
   onGo,
 }: {
   place: Place;
-  backLabel: string;
   onBack: () => void;
   onGo: () => void;
 }) {
-  const arrival = formatClock(new Date(Date.now() + place.minutes * 60_000));
   return (
     <main className="preview-screen">
       <div className="preview-map"><MinimalMap route destination={place.name} /></div>
       <div className="preview-heading">
-        <BackButton label={backLabel} onClick={onBack} />
+        <BackButton label="Back to Search" onClick={onBack} />
         <div>
           <span className="section-label">ROUTE TO</span>
           <strong>{place.name}</strong>
@@ -252,7 +189,6 @@ function RoutePreview({
           Fastest route · No tolls
         </div>
         <div className="route-stats">
-          <div><strong>{arrival}</strong><span>arrival</span></div>
           <div><strong>{place.minutes}</strong><span>min</span></div>
           <div><strong>{place.distance.replace(" mi", "")}</strong><span>mi</span></div>
         </div>
@@ -298,13 +234,11 @@ function ThemePicker({
 
 function SafetyOverlay({
   state,
-  backLabel,
   onCancel,
   onTest,
   onBack,
 }: {
   state: SafetyState;
-  backLabel: string;
   onCancel: () => void;
   onTest: () => void;
   onBack: () => void;
@@ -333,7 +267,7 @@ function SafetyOverlay({
               Test alert sent to your emergency contacts <strong>(mock)</strong>.
               No real message was sent.
             </div>
-            <PrimaryButton onClick={onBack}>{backLabel}</PrimaryButton>
+            <PrimaryButton onClick={onBack}>Back to navigation</PrimaryButton>
           </>
         )}
       </section>
@@ -363,7 +297,8 @@ function NavigationScreen({
   const remainingMiles = Math.max(0, miles * (1 - progress));
   const remainingMinutes = Math.max(0, Math.ceil(place.minutes * (1 - progress)));
   const arrival = useMemo(() => {
-    return formatClock(new Date(Date.now() + place.minutes * 60_000));
+    const date = new Date(Date.now() + place.minutes * 60_000);
+    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }, [place]);
 
   return (
@@ -428,9 +363,7 @@ function ArrivalScreen({ place, onDone }: { place: Place; onDone: () => void }) 
 }
 
 function DemoMenu() {
-  const go = (flow: string) => {
-    window.location.hash = flow;
-  };
+  const go = (path: string) => window.location.assign(path);
   return (
     <div className="app-shell">
       <main className="demo-menu">
@@ -438,58 +371,25 @@ function DemoMenu() {
         <span className="section-label">STOPLIGHT GPS PROTOTYPE</span>
         <div className="demo-title">Choose a demo flow</div>
         <div className="demo-actions">
-          <button onClick={() => go("flow-1")}>Flow 1 - Long drive</button>
-          <button onClick={() => go("flow-2")}>Flow 2 - Routine</button>
-          <button onClick={() => go("flow-3")}>Flow 3 - Safety</button>
+          <button onClick={() => go("/")}>Flow 1 - Long drive</button>
+          <button onClick={() => go("/?time=17:00")}>Flow 2 - Routine</button>
+          <button onClick={() => go("/?flow=3")}>Flow 3 - Safety</button>
         </div>
       </main>
     </div>
   );
 }
 
-/** Scales the desktop phone frame to fit short laptop and projector screens. */
-function usePhoneScale() {
-  useEffect(() => {
-    const fit = () => {
-      const scale =
-        window.innerWidth < 480
-          ? 1
-          : Math.min(1, (window.innerHeight - 32) / 852, (window.innerWidth - 32) / 393);
-      document.documentElement.style.setProperty("--phone-scale", String(scale));
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, []);
-}
-
 export default function App() {
-  usePhoneScale();
-  const [route, setRoute] = useState(readRoute);
-  useEffect(() => {
-    const onHash = () => setRoute(readRoute());
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
-  if (route.demo) return <DemoMenu />;
-  // A new demo route starts the app fresh, as if the page had just opened.
-  return <StopLightApp key={window.location.hash || "start"} route={route} />;
-}
+  if (window.location.pathname === "/demo") return <DemoMenu />;
 
-function StopLightApp({ route }: { route: Route }) {
-  const { safetyDemo, forcedTime } = route;
+  const params = new URLSearchParams(window.location.search);
+  const safetyDemo = params.get("flow") === "3";
   const [screen, setScreen] = useState<Screen>(safetyDemo ? "navigation" : "home");
   const [place, setPlace] = useState<Place>(
     places.find((item) => item.id === (safetyDemo ? "work" : "balboa"))!,
   );
-  const [theme, setTheme] = useState<Theme>(() => {
-    const saved = storage.get<string>("theme", "true-black");
-    return THEMES.includes(saved as Theme) ? (saved as Theme) : "true-black";
-  });
-  const [recentIds, setRecentIds] = useState<string[]>(() =>
-    storage.get<string[]>("recents", DEFAULT_RECENTS),
-  );
-  const [previewFrom, setPreviewFrom] = useState<"home" | "search">("home");
+  const [theme, setTheme] = useState<Theme>("true-black");
   const [elapsed, setElapsed] = useState(safetyDemo ? 18_000 : 0);
   const [prompt, setPrompt] = useState<DiscoveryPrompt>(null);
   const [themeSheet, setThemeSheet] = useState(false);
@@ -498,18 +398,6 @@ function StopLightApp({ route }: { route: Route }) {
 
   const driving =
     screen === "navigation" && safety === "closed" && !themeSheet;
-
-  useEffect(() => storage.set("theme", theme), [theme]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setSafety("closed");
-      setThemeSheet(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
 
   useEffect(() => {
     if (!driving) return;
@@ -531,7 +419,6 @@ function StopLightApp({ route }: { route: Route }) {
       progress >= 0.5 &&
       shown.current.offline &&
       !shown.current.theme &&
-      theme === "true-black" &&
       prompt === null
     ) {
       shown.current.theme = true;
@@ -541,22 +428,16 @@ function StopLightApp({ route }: { route: Route }) {
       setPrompt(null);
       setScreen("arrival");
     }
-  }, [elapsed, prompt, screen, theme]);
+  }, [elapsed, prompt, screen]);
 
-  const choosePlace = (nextPlace: Place, from: "home" | "search") => {
+  const choosePlace = (nextPlace: Place) => {
     setPlace(nextPlace);
-    setPreviewFrom(from);
-    if (from === "search") {
-      const next = [nextPlace.id, ...recentIds.filter((id) => id !== nextPlace.id)].slice(0, 3);
-      setRecentIds(next);
-      storage.set("recents", next);
-    }
     setScreen("preview");
   };
 
-  // Discovery prompts are shown at most once per visit, so they never nag.
   const startDrive = () => {
     setElapsed(0);
+    shown.current = { offline: false, theme: false };
     setPrompt(null);
     setScreen("navigation");
   };
@@ -573,26 +454,13 @@ function StopLightApp({ route }: { route: Route }) {
       <div className={`phone theme-${theme}`}>
         <StatusBar />
         {screen === "home" && (
-          <HomeScreen
-            forcedTime={forcedTime}
-            onSearch={() => setScreen("search")}
-            onPlace={(nextPlace) => choosePlace(nextPlace, "home")}
-          />
+          <HomeScreen onSearch={() => setScreen("search")} onPlace={choosePlace} />
         )}
         {screen === "search" && (
-          <SearchScreen
-            recentIds={recentIds}
-            onBack={() => setScreen("home")}
-            onPlace={(nextPlace) => choosePlace(nextPlace, "search")}
-          />
+          <SearchScreen onBack={() => setScreen("home")} onPlace={choosePlace} />
         )}
         {screen === "preview" && (
-          <RoutePreview
-            place={place}
-            backLabel={previewFrom === "search" ? "Back to Search" : "Back to Home"}
-            onBack={() => setScreen(previewFrom)}
-            onGo={startDrive}
-          />
+          <RoutePreview place={place} onBack={() => setScreen("search")} onGo={startDrive} />
         )}
         {screen === "navigation" && (
           <NavigationScreen
@@ -620,7 +488,6 @@ function StopLightApp({ route }: { route: Route }) {
         {safety !== "closed" && (
           <SafetyOverlay
             state={safety}
-            backLabel={screen === "navigation" ? "Back to navigation" : "Done"}
             onCancel={() => setSafety("closed")}
             onTest={() => setSafety("sent")}
             onBack={() => setSafety("closed")}

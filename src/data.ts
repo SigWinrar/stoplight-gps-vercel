@@ -24,7 +24,12 @@ export const places: Place[] = [
     minutes: 15,
     category: "Routine",
     turns: [
-      { distance: "0.5 mi", instruction: "Turn right", street: "Main St", hazard: "Road work ahead" },
+      {
+        distance: "0.5 mi",
+        instruction: "Turn right",
+        street: "Main St",
+        hazard: "Road work ahead",
+      },
       { distance: "1.8 mi", instruction: "Continue straight", street: "6th Ave" },
       { distance: "0.2 mi", instruction: "Turn left", street: "B St" },
     ],
@@ -63,7 +68,12 @@ export const places: Place[] = [
     minutes: 18,
     category: "Park",
     turns: [
-      { distance: "0.5 mi", instruction: "Turn right", street: "Main St", hazard: "Road work ahead" },
+      {
+        distance: "0.5 mi",
+        instruction: "Turn right",
+        street: "Main St",
+        hazard: "Road work ahead",
+      },
       { distance: "3.8 mi", instruction: "Continue north", street: "6th Ave" },
       { distance: "0.6 mi", instruction: "Turn right", street: "El Prado" },
     ],
@@ -78,7 +88,11 @@ export const places: Place[] = [
     turns: [
       { distance: "1.1 mi", instruction: "Turn left", street: "W Grape St" },
       { distance: "3.9 mi", instruction: "Keep right", street: "N Harbor Dr" },
-      { distance: "0.4 mi", instruction: "Follow signs for terminals", street: "Airport Terminal Rd" },
+      {
+        distance: "0.4 mi",
+        instruction: "Follow signs for terminals",
+        street: "Airport Terminal Rd",
+      },
     ],
   },
   {
