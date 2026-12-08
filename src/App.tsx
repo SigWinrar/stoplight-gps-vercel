@@ -48,9 +48,10 @@ type Trip = {
   usual?: Route | null;
   detour?: boolean;
 };
+type RerouteReason = "missed" | "closed" | "off-route";
 type Reroute =
-  | { phase: "drift"; from: LatLng; bearing: number; start: number }
-  | { phase: "fetch"; pos: LatLng; bearing: number };
+  | { phase: "drift"; reason: RerouteReason; from: LatLng; bearing: number; start: number }
+  | { phase: "fetch"; reason: RerouteReason; pos: LatLng; bearing: number; avoid?: LatLng };
 type Loc = ReturnType<typeof useLocation>;
 
 const SIMULATION_MS = 60_000;
@@ -637,14 +638,20 @@ function NavigationScreen({
   signalLost,
   rerouting,
   roadWorkStep,
+  closure,
+  onDemoReroute,
+  onDemoSheet,
   onPromptDone,
   onTryTheme,
   onEnd,
 }: {
   onEnd: () => void;
   signalLost: boolean;
-  rerouting: boolean;
+  rerouting: RerouteReason | null;
   roadWorkStep: number | null;
+  closure: LatLng | null;
+  onDemoReroute: (reason: "missed" | "closed") => void;
+  onDemoSheet: (open: boolean) => void;
   place: Place;
   route: Route | null;
   traveled: number;
@@ -667,6 +674,11 @@ function NavigationScreen({
     return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }, [remainingMinutes]);
   const locationBlocked = loc.status === "denied" || loc.status === "unsupported";
+  const [demoSheet, setDemoSheetState] = useState(false);
+  const setDemoSheet = (open: boolean) => {
+    setDemoSheetState(open);
+    onDemoSheet(open); // pause the simulated drive while choosing
+  };
   const speedLimit = route ? speedLimitAt(route, traveled) : null;
   // Move the camera in when a real turn is close (not for "continue straight").
   const turnAhead = route?.real ? upcoming(route, traveled) : null;
@@ -685,6 +697,7 @@ function NavigationScreen({
           route={route}
           car={car}
           destination={place}
+          hazard={closure}
           label={`Map showing route to ${place.name}`}
           recenterTop={196}
           closeTurn={closeTurn}
@@ -694,9 +707,18 @@ function NavigationScreen({
         step={
           rerouting
             ? {
-                distance: "Missed turn",
+                hazard: rerouting === "closed" ? "Road closed ahead" : undefined,
+                distance:
+                  rerouting === "missed"
+                    ? "Missed turn"
+                    : rerouting === "closed"
+                      ? "Construction"
+                      : "Off route",
                 instruction: "Rerouting…",
-                street: `Finding a new way to ${place.name}`,
+                street:
+                  rerouting === "closed"
+                    ? `Finding a way around to ${place.name}`
+                    : `Finding a new way to ${place.name}`,
               }
             : nextStep(place, route, traveled, progress, roadWorkStep)
         }
@@ -730,6 +752,43 @@ function NavigationScreen({
         </div>
       )}
       <div className="drive-progress-label">{Math.round(progress * 100)}% of trip</div>
+      {driveMode === "sim" && !rerouting && route?.real && (
+        <button className="reroute-demo-button" onClick={() => setDemoSheet(true)}>
+          <span aria-hidden="true">↻</span>
+          Demo reroute
+        </button>
+      )}
+      {demoSheet && (
+        <BottomSheet title="Demo a reroute" onDismiss={() => setDemoSheet(false)}>
+          <div className="reroute-choices">
+            <button
+              onClick={() => {
+                setDemoSheet(false);
+                onDemoReroute("missed");
+              }}
+            >
+              <span className="reroute-icon reroute-icon--missed" aria-hidden="true">↱</span>
+              <span>
+                <strong>Missed a turn</strong>
+                <small>The car drives past the next turn, then a new route is found.</small>
+              </span>
+            </button>
+            <button
+              onClick={() => {
+                setDemoSheet(false);
+                onDemoReroute("closed");
+              }}
+            >
+              <span className="reroute-icon reroute-icon--closed" aria-hidden="true">!</span>
+              <span>
+                <strong>Road closed ahead</strong>
+                <small>Construction blocks the route, so StopLight finds a way around it.</small>
+              </span>
+            </button>
+          </div>
+          <p className="reroute-note">Demo only: this simulates the event on the current trip.</p>
+        </BottomSheet>
+      )}
       <button
         className="drive-mode-toggle"
         disabled={driveMode === "sim" && locationBlocked}
@@ -878,6 +937,9 @@ export default function App() {
   const shown = useRef({ offline: false, theme: false, ...randomPrompts() });
   const [signalLost, setSignalLost] = useState(false);
   const [reroute, setReroute] = useState<Reroute | null>(null);
+  const [closure, setClosure] = useState<LatLng | null>(null);
+  const [rerouted, setRerouted] = useState(false);
+  const [demoPaused, setDemoPaused] = useState(false);
   const [driftTick, setDriftTick] = useState(0);
   const missedTurnDone = useRef(false);
   const offRouteCount = useRef(0);
@@ -976,12 +1038,17 @@ export default function App() {
     !themeSheet &&
     driveMode === "sim" &&
     reroute === null &&
+    !demoPaused &&
     route !== null;
 
   // Flow 1 (and Flow 3, which drives the Flow 1 route): a Road Work Ahead alert.
+  // (Once per trip: not again on a new route after rerouting.)
   const roadWorkStep = useMemo(
-    () => (driveMode === "sim" && (DEMO === "1" || DEMO === "3") ? demoStep(route, false) : null),
-    [route, driveMode],
+    () =>
+      driveMode === "sim" && !rerouted && (DEMO === "1" || DEMO === "3")
+        ? demoStep(route, false)
+        : null,
+    [route, driveMode, rerouted],
   );
 
   // Rerouting demo: start the car a short way before the turn it will miss.
@@ -1005,6 +1072,7 @@ export default function App() {
     missedTurnDone.current = true;
     setReroute({
       phase: "drift",
+      reason: "missed",
       from: pointAlong(route, missAt).pos,
       bearing: pointAlong(route, Math.max(0, missAt - 15)).bearing,
       start: Date.now(),
@@ -1019,6 +1087,7 @@ export default function App() {
       if (Date.now() - reroute.start >= MISSED_TURN_MS) {
         setReroute({
           phase: "fetch",
+          reason: reroute.reason,
           pos: moveAlong(reroute.from, reroute.bearing, MISSED_TURN_METERS),
           bearing: reroute.bearing,
         });
@@ -1035,7 +1104,12 @@ export default function App() {
     else if (off < 40) offRouteCount.current = 0;
     if (offRouteCount.current >= 3) {
       offRouteCount.current = 0;
-      setReroute({ phase: "fetch", pos: loc.position, bearing: loc.heading ?? 0 });
+      setReroute({
+        phase: "fetch",
+        reason: "off-route",
+        pos: loc.position,
+        bearing: loc.heading ?? 0,
+      });
     }
   }, [loc.position, screen, driveMode, route, reroute]);
 
@@ -1044,16 +1118,30 @@ export default function App() {
     if (reroute?.phase !== "fetch") return;
     const controller = new AbortController();
     const to = { lat: place.lat, lng: place.lng };
-    const minimum = new Promise((resolve) => window.setTimeout(resolve, 900));
+    // Keep "Rerouting…" up long enough to read.
+    const minimum = new Promise((resolve) =>
+      window.setTimeout(resolve, reroute.reason === "closed" ? 1800 : 900),
+    );
+    const avoid = reroute.avoid;
     Promise.all([
-      getRoute(reroute.pos, to, controller.signal).catch(() => straightRoute(reroute.pos, to)),
+      getRoute(reroute.pos, to, controller.signal, { alternatives: Boolean(avoid) }).catch(() =>
+        straightRoute(reroute.pos, to),
+      ),
       minimum,
     ]).then(([found]) => {
       if (controller.signal.aborted) return;
-      const { alternatives: _unused, ...fresh } = found as Route;
+      const { alternatives, ...first } = found as Route;
+      // Road closed: take whichever way stays farthest from the closure.
+      const options = [first, ...(alternatives ?? [])];
+      const fresh = avoid
+        ? options.reduce((best, option) =>
+            distanceFromRoute(option, avoid) > distanceFromRoute(best, avoid) ? option : best,
+          )
+        : first;
       setTrip({ placeId: place.id, route: fresh, from: trip?.from ?? "fallback" });
       setElapsed(0);
       liveBest.current = 0;
+      setRerouted(true);
       setReroute(null);
     });
     return () => controller.abort();
@@ -1119,6 +1207,9 @@ export default function App() {
     shown.current = { offline: false, theme: false, ...randomPrompts() };
     setSignalLost(false);
     setReroute(null);
+    setClosure(null);
+    setRerouted(false);
+    setDemoPaused(false);
     setPrompt(null);
     setScreen("navigation");
   };
@@ -1126,6 +1217,7 @@ export default function App() {
   const returnHome = () => {
     setElapsed(0);
     setReroute(null);
+    setClosure(null);
     setPrompt(null);
     setSafety("closed");
     setScreen("home");
@@ -1178,8 +1270,34 @@ export default function App() {
             }}
             prompt={prompt}
             signalLost={signalLost}
-            rerouting={reroute !== null}
+            rerouting={reroute?.reason ?? null}
             roadWorkStep={roadWorkStep}
+            closure={closure}
+            onDemoSheet={setDemoPaused}
+            onDemoReroute={(reason) => {
+              if (!route || !car) return;
+              if (reason === "missed") {
+                // Keep driving straight past the turn.
+                setReroute({
+                  phase: "drift",
+                  reason,
+                  from: car.pos,
+                  bearing: car.bearing,
+                  start: Date.now(),
+                });
+              } else {
+                // Construction a little way ahead on the route: stop and find a way around.
+                const blocked = pointAlong(route, Math.min(traveled + 250, route.meters * 0.95)).pos;
+                setClosure(blocked);
+                setReroute({
+                  phase: "fetch",
+                  reason,
+                  pos: car.pos,
+                  bearing: car.bearing,
+                  avoid: blocked,
+                });
+              }
+            }}
             onPromptDone={() => setPrompt(null)}
             onTryTheme={() => setThemeSheet(true)}
             onEnd={returnHome}

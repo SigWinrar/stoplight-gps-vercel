@@ -2045,3 +2045,86 @@
   font-weight: 800;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
 }
+
+/* In-drive reroute demo */
+.reroute-demo-button {
+  position: absolute;
+  z-index: 4;
+  right: var(--space-4);
+  bottom: 252px;
+  min-height: 40px;
+  padding: 0 var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: 1px dashed var(--theme-border);
+  border-radius: var(--radius-pill);
+  background: var(--theme-surface);
+  color: var(--theme-text-secondary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-bold);
+  cursor: pointer;
+}
+
+.reroute-demo-button span {
+  color: var(--color-caution);
+  font-size: 16px;
+}
+
+.reroute-choices {
+  display: grid;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.reroute-choices button {
+  min-height: 72px;
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  border: 1px solid var(--theme-border);
+  border-radius: 16px;
+  background: var(--theme-raised);
+  text-align: left;
+  cursor: pointer;
+}
+
+.reroute-choices strong {
+  display: block;
+  color: var(--theme-text);
+  font-size: var(--font-size-body);
+}
+
+.reroute-choices small {
+  color: var(--theme-text-muted);
+  font-size: var(--font-size-caption);
+}
+
+.reroute-icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  font-size: 20px;
+  font-weight: var(--font-weight-heavy);
+}
+
+.reroute-icon--missed {
+  background: var(--color-go-soft);
+  color: var(--color-go-bright);
+}
+
+.reroute-icon--closed {
+  background: var(--color-caution);
+  color: #111;
+}
+
+.reroute-note {
+  margin: 0 0 var(--space-4);
+  color: var(--theme-text-muted);
+  font-size: var(--font-size-micro);
+  text-align: center;
+}

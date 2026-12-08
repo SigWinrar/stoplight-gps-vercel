@@ -91,6 +91,7 @@ function makeMarker(className: string, html: string) {
 const ROUTE_SOURCE = "sl-route";
 const ROUTE_LAYERS = ["sl-route-casing", "sl-route-line"];
 const BUILDINGS_LAYER = "sl-3d-buildings";
+const POI_LAYER = "sl-poi";
 const OTHER_SOURCE = "sl-other-route";
 const OTHER_LAYER = "sl-other-route-line";
 const BUILDINGS_SOURCE = "sl-buildings";
@@ -120,6 +121,76 @@ const SKY = {
     "fog-ground-blend": 0.75,
   },
 };
+
+/**
+ * Apple Maps-style place icons: a colored circle with a white symbol, by kind of
+ * place. Data: OpenStreetMap places (OpenFreeMap). They appear from street zoom.
+ */
+const POI_KINDS: { id: string; color: string; glyph: string; classes: string[] }[] = [
+  { id: "food", color: "#f2802f", glyph: "🍴", classes: ["restaurant", "fast_food", "food_court"] },
+  { id: "cafe", color: "#c87a3c", glyph: "☕", classes: ["cafe", "bakery", "ice_cream"] },
+  { id: "bar", color: "#e0693a", glyph: "🍸", classes: ["bar", "pub", "beer", "biergarten"] },
+  {
+    id: "shop",
+    color: "#e5a50a",
+    glyph: "🛍",
+    classes: ["shop", "grocery", "clothing_store", "department_store", "mall", "convenience", "supermarket", "alcohol_shop", "furniture", "hardware", "jewelry", "shoes"],
+  },
+  { id: "fuel", color: "#3478f6", glyph: "⛽", classes: ["fuel", "charging_station"] },
+  { id: "parking", color: "#3478f6", glyph: "P", classes: ["parking", "bicycle_parking"] },
+  { id: "park", color: "#34a853", glyph: "🌳", classes: ["park", "garden", "playground", "campsite", "dog_park"] },
+  { id: "hotel", color: "#9b59d0", glyph: "🛏", classes: ["lodging", "hotel", "motel", "hostel"] },
+  { id: "health", color: "#e5484d", glyph: "✚", classes: ["hospital", "doctors", "pharmacy", "dentist", "clinic"] },
+  { id: "school", color: "#8d6e63", glyph: "🎓", classes: ["school", "college", "university", "library", "kindergarten"] },
+  { id: "money", color: "#4f8f6c", glyph: "$", classes: ["bank", "atm"] },
+  { id: "transit", color: "#3478f6", glyph: "🚌", classes: ["bus", "railway", "station", "ferry_terminal", "airport", "aerialway"] },
+  { id: "fun", color: "#e0457b", glyph: "★", classes: ["museum", "theatre", "cinema", "attraction", "art_gallery", "zoo", "stadium", "music"] },
+  { id: "sport", color: "#18a7b5", glyph: "●", classes: ["fitness_centre", "sports_centre", "swimming", "golf", "pitch"] },
+];
+const POI_OTHER = { id: "other", color: "#7a8494", glyph: "●" };
+
+/** Draws one icon: colored circle, white edge, white symbol (64px, shown at 32px). */
+function drawPoiIcon(color: string, glyph: string) {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  ctx.beginPath();
+  ctx.arc(32, 32, 27, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "rgba(255,255,255,0.92)";
+  ctx.stroke();
+  // Draw the symbol, then paint it white so emoji become clean white shapes.
+  const symbol = document.createElement("canvas");
+  symbol.width = symbol.height = size;
+  const sctx = symbol.getContext("2d")!;
+  sctx.font = '700 28px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",system-ui,sans-serif';
+  sctx.textAlign = "center";
+  sctx.textBaseline = "middle";
+  sctx.fillText(glyph, 32, 34);
+  sctx.globalCompositeOperation = "source-in";
+  sctx.fillStyle = "#ffffff";
+  sctx.fillRect(0, 0, size, size);
+  ctx.drawImage(symbol, 0, 0);
+  return ctx.getImageData(0, 0, size, size);
+}
+
+function addPoiIcons(m: maplibregl.Map) {
+  for (const kind of [...POI_KINDS, POI_OTHER]) {
+    const id = `sl-poi-${kind.id}`;
+    if (!m.hasImage(id)) m.addImage(id, drawPoiIcon(kind.color, kind.glyph), { pixelRatio: 2 });
+  }
+}
+
+/** A style expression picking a value per kind of place. */
+function byKind(pick: (kind: { id: string; color: string }) => string) {
+  const expression: unknown[] = ["match", ["get", "class"]];
+  for (const kind of POI_KINDS) expression.push(kind.classes, pick(kind));
+  expression.push(pick(POI_OTHER));
+  return expression as maplibregl.ExpressionSpecification;
+}
 
 // Driving camera: farther out and more tilted on straight roads, closer before turns.
 const CRUISE = { zoom: 16.4, pitch: 62 };
@@ -324,6 +395,70 @@ export function RealMap({
         firstLabel,
       );
     }
+    // Place icons (restaurants, gas, parks...) that appear as you zoom in.
+    const ownIcons = layers.some(
+      (layer) =>
+        layer.type === "symbol" &&
+        "source-layer" in layer &&
+        layer["source-layer"] === "poi" &&
+        layer.layout?.["icon-image"],
+    );
+    if (!ownIcons && !m.getLayer(POI_LAYER)) {
+      try {
+        if (!m.getSource(BUILDINGS_SOURCE)) {
+          m.addSource(BUILDINGS_SOURCE, { type: "vector", url: BUILDINGS_TILES });
+        }
+        addPoiIcons(m);
+        // Hide the style's own text-only place names so they don't double up.
+        for (const layer of layers) {
+          if (layer.type === "symbol" && "source-layer" in layer && layer["source-layer"] === "poi") {
+            m.setLayoutProperty(layer.id, "visibility", "none");
+          }
+        }
+        // Use a font this map style already provides, so labels can draw.
+        const fontOf = (layer: (typeof layers)[number]) =>
+          (layer.layout as Record<string, unknown> | undefined)?.["text-font"];
+        const fontLayer = layers.find(
+          (layer) =>
+            layer.type === "symbol" &&
+            Array.isArray(fontOf(layer)) &&
+            typeof (fontOf(layer) as unknown[])[0] === "string",
+        );
+        const font = fontLayer ? (fontOf(fontLayer) as string[]) : undefined;
+        m.addLayer({
+          id: POI_LAYER,
+          type: "symbol",
+          source: BUILDINGS_SOURCE,
+          "source-layer": "poi",
+          minzoom: 15,
+          filter: ["has", "name"],
+          layout: {
+            "icon-image": byKind((kind) => `sl-poi-${kind.id}`),
+            "icon-size": ["interpolate", ["linear"], ["zoom"], 15, 0.75, 18, 1],
+            "symbol-sort-key": ["coalesce", ["get", "rank"], 99],
+            ...(font
+              ? {
+                  "text-field": ["coalesce", ["get", "name:en"], ["get", "name_en"], ["get", "name"]],
+                  "text-font": font,
+                  "text-size": 11,
+                  "text-anchor": "top" as const,
+                  "text-offset": [0, 1.1] as [number, number],
+                  "text-max-width": 8,
+                  "text-optional": true,
+                }
+              : {}),
+          },
+          paint: {
+            "text-color": byKind((kind) => kind.color),
+            "text-halo-color": isLight ? "#ffffff" : "#0b0d12",
+            "text-halo-width": 1.4,
+          },
+        });
+      } catch {
+        // No place data available: the map works without icons.
+      }
+    }
+
     for (const id of ROUTE_LAYERS) m.setPaintProperty(id, "line-color", color);
     m.setPaintProperty(
       "sl-route-line",
