@@ -111,14 +111,46 @@ function HomeScreen({
   loc: Loc;
   tone: MapTone;
 }) {
-  const chips: { label: string; placeId: string; tone: "green" | "yellow" | "red" }[] = [
+  const chips: {
+    label: string;
+    placeId: string;
+    tone: "green" | "yellow" | "red";
+    /** Search for the closest place of this kind instead of a saved address. */
+    nearest?: string;
+  }[] = [
     { label: "Head home?", placeId: "work", tone: "green" },
     { label: "Pickup at 3:30", placeId: "gym", tone: "yellow" },
   ];
 
   if (FUEL_LEVEL < 25) {
-    chips.push({ label: "Gas low · 15 mi left", placeId: "gas", tone: "red" });
+    chips.push({
+      label: "Gas low · 15 mi left",
+      placeId: "gas",
+      tone: "red",
+      nearest: "gas station",
+    });
   }
+
+  const [finding, setFinding] = useState<string | null>(null);
+  const pick = async (chip: (typeof chips)[number]) => {
+    const saved = places.find((place) => place.id === chip.placeId)!;
+    if (!chip.nearest) return onPlace(saved);
+    if (finding) return;
+    setFinding(chip.placeId);
+    try {
+      // Closest one to where you are (results come back nearest first).
+      const [closest] = await searchPlaces(chip.nearest, loc.position ?? FALLBACK_ORIGIN);
+      onPlace(
+        closest
+          ? { ...closest, name: closest.name || "Gas station", distance: "", minutes: 0, turns: [] }
+          : saved,
+      );
+    } catch {
+      onPlace(saved); // Search unavailable: use the saved station.
+    } finally {
+      setFinding(null);
+    }
+  };
 
   return (
     <main className="home-screen">
@@ -149,9 +181,9 @@ function HomeScreen({
           {chips.map((chip) => (
             <SuggestionChip
               key={chip.placeId}
-              label={chip.label}
+              label={finding === chip.placeId ? "Finding the closest…" : chip.label}
               tone={chip.tone}
-              onClick={() => onPlace(places.find((place) => place.id === chip.placeId)!)}
+              onClick={() => pick(chip)}
             />
           ))}
         </div>
