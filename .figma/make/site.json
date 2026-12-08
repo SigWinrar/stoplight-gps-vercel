@@ -1,0 +1,14 @@
+{
+  "description": "A free, account-free navigation app for drivers, with clear turn-by-turn directions, one-tap safety tools, and eye-saving night themes.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  },
+  "title": "StopLight GPS",
+  "icons": {
+    "icon": "./favicon.png"
+  }
+}
