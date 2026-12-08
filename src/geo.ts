@@ -107,46 +107,82 @@ export type SearchResult = {
   lng: number;
 };
 
-export async function searchPlaces(
+type NominatimRow = {
+  place_id: number;
+  name?: string;
+  display_name: string;
+  type?: string;
+  lat: string;
+  lon: string;
+};
+
+/** One search request limited to a box `box` degrees around `near`. */
+async function searchBox(
   query: string,
   near: LatLng,
+  box: number,
+  bounded: boolean,
   signal?: AbortSignal,
-): Promise<SearchResult[]> {
-  const box = 0.6; // roughly 40 miles each way: prefer nearby results
+): Promise<NominatimRow[]> {
   const params = new URLSearchParams({
     q: query,
     format: "jsonv2",
-    limit: "8",
+    limit: "20",
     viewbox: [near.lng - box, near.lat + box, near.lng + box, near.lat - box].join(","),
-    bounded: "0",
+    bounded: bounded ? "1" : "0",
   });
   const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
     signal,
     headers: { "Accept-Language": "en" },
   });
   if (!response.ok) throw new Error(`Search failed (${response.status})`);
-  const rows: {
-    place_id: number;
-    name?: string;
-    display_name: string;
-    type?: string;
-    lat: string;
-    lon: string;
-  }[] = await response.json();
+  return response.json();
+}
 
-  return rows.map((row) => {
-    const parts = row.display_name.split(", ");
-    const name = row.name || parts[0];
-    const rest = parts.filter((part) => part !== name);
-    return {
-      id: `osm-${row.place_id}`,
-      name,
-      address: rest.slice(0, 3).join(", "),
-      category: (row.type ?? "place").replace(/_/g, " "),
-      lat: Number(row.lat),
-      lng: Number(row.lon),
-    };
+const wait = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    });
   });
+
+/**
+ * Searches close to you first (about 15 miles around). Only if there are
+ * hardly any matches nearby does it search everywhere, so a city or
+ * landmark name still works. Closest results always come first.
+ */
+export async function searchPlaces(
+  query: string,
+  near: LatLng,
+  signal?: AbortSignal,
+): Promise<SearchResult[]> {
+  let rows = await searchBox(query, near, 0.22, true, signal);
+  if (rows.length < 3) {
+    // OpenStreetMap asks for at most one search per second.
+    await wait(1100, signal);
+    const wider = await searchBox(query, near, 1.5, false, signal);
+    const seen = new Set(rows.map((row) => row.place_id));
+    rows = [...rows, ...wider.filter((row) => !seen.has(row.place_id))];
+  }
+
+  return rows
+    .map((row) => {
+      const parts = row.display_name.split(", ");
+      const name = row.name || parts[0];
+      const rest = parts.filter((part) => part !== name);
+      return {
+        id: `osm-${row.place_id}`,
+        name,
+        address: rest.slice(0, 3).join(", "),
+        category: (row.type ?? "place").replace(/_/g, " "),
+        lat: Number(row.lat),
+        lng: Number(row.lon),
+      };
+    })
+    .sort((a, b) => haversine(near, a) - haversine(near, b))
+    .slice(0, 8);
 }
 
 // ---------------------------------------------------------------------------
