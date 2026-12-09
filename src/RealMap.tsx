@@ -17,7 +17,8 @@ maplibregl.setWorkerUrl(workerUrl);
  * - "fit":     zooms to show the whole route.
  * - "follow":  driving view: tilted 3D map that turns with the car.
  */
-export type MapTone = "night" | "day" | "amber" | "low-blue" | { hue: number };
+/** Map look. A custom hue can be light (bright My colors) or dark. */
+export type MapTone = "night" | "day" | "amber" | "low-blue" | { hue: number; light?: boolean };
 
 type Props = {
   mode: "explore" | "fit" | "follow";
@@ -73,7 +74,9 @@ function toneFilter(tone: MapTone): string {
   if (tone === "amber") return "sepia(1) saturate(2.2) hue-rotate(-12deg) brightness(0.8)";
   if (tone === "low-blue") return "sepia(0.55) saturate(0.9) brightness(0.9)";
   if (typeof tone === "object") {
-    return `sepia(1) saturate(2.5) hue-rotate(${tone.hue - 40}deg) brightness(0.75)`;
+    return tone.light
+      ? `sepia(0.45) saturate(1.6) hue-rotate(${tone.hue - 40}deg)`
+      : `sepia(1) saturate(2.5) hue-rotate(${tone.hue - 40}deg) brightness(0.75)`;
   }
   return "none";
 }
@@ -238,7 +241,7 @@ export function RealMap({
     CARTO_KEY && !cartoRefused ? "carto" : "free",
   );
 
-  const light = tone === "day";
+  const light = tone === "day" || (typeof tone === "object" && tone.light === true);
   const styleUrl = STYLES[provider][light ? "day" : "night"];
 
   // Latest props, for code that runs later (after a style finishes loading).
@@ -484,7 +487,8 @@ export function RealMap({
         style: styleUrl,
         center: lngLat(user ?? FALLBACK_ORIGIN),
         zoom: 14,
-        attributionControl: { compact: true },
+        // Credits are listed in Settings > Credits instead of an (i) button on the map.
+        attributionControl: false,
         // Turn the map: two fingers on a phone, right-click or Ctrl + drag on a computer.
         pitchWithRotate: false,
         dragRotate: true,
@@ -529,12 +533,6 @@ export function RealMap({
     });
     m.on("mousemove", (event) => {
       m.getCanvas().style.cursor = placeAt(event.point) ? "pointer" : "";
-    });
-    // Keep the map credits folded behind the (i) button so they don't cover buttons.
-    m.once("load", () => {
-      holder.current
-        ?.querySelector(".maplibregl-ctrl-attrib")
-        ?.classList.remove("maplibregl-compact-show");
     });
     m.on("style.load", () => {
       styleReady.current = true;

@@ -1,13 +1,14 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { BottomSheet, PrimaryButton } from "./components";
 
+/** Saved ids stay "night" and "day" so earlier choices still load; they show as Dark and Light. */
 export type HomeMode = "night" | "day" | "custom";
-type HomeColors = { mode: HomeMode; hue: number };
+export type HomeColors = { mode: HomeMode; hue: number };
 
 const KEY = "stoplight-home-colors";
 const DEFAULT: HomeColors = { mode: "night", hue: 220 };
 
-/** The chosen Home Screen colors, remembered on this device when possible. */
+/** The chosen colors, remembered on this device when possible. They apply on every screen. */
 export function useHomeColors() {
   const [colors, setColors] = useState<HomeColors>(() => {
     try {
@@ -26,7 +27,7 @@ export function useHomeColors() {
   return [colors, setColors] as const;
 }
 
-const day = {
+const light = {
   "--theme-background": "#f6f7f9",
   "--theme-surface": "#ffffff",
   "--theme-raised": "#ffffff",
@@ -41,7 +42,8 @@ const day = {
   "--color-shadow": "rgba(20, 30, 50, 0.14)",
 };
 
-const tint = (h: number) => ({
+/** My colors, dark version: deep tinted surfaces with light text. */
+const tintDark = (h: number) => ({
   "--theme-background": `hsl(${h} 45% 8%)`,
   "--theme-surface": `hsl(${h} 38% 14%)`,
   "--theme-raised": `hsl(${h} 34% 19%)`,
@@ -54,17 +56,39 @@ const tint = (h: number) => ({
   "--theme-border": `hsl(${h} 30% 30%)`,
 });
 
-/** Night returns nothing, so the app's own night theme applies. */
-export function homeStyle({ mode, hue }: HomeColors): CSSProperties | undefined {
-  if (mode === "night") return undefined;
-  const vars = mode === "day" ? day : tint(hue);
+/** My colors, bright version: pale tinted surfaces with dark text, for sunlight. */
+const tintLight = (h: number) => ({
+  "--theme-background": `hsl(${h} 45% 95%)`,
+  "--theme-surface": `hsl(${h} 50% 99%)`,
+  "--theme-raised": `hsl(${h} 40% 100%)`,
+  "--theme-text": `hsl(${h} 40% 12%)`,
+  "--theme-text-secondary": `hsl(${h} 22% 28%)`,
+  "--theme-text-muted": `hsl(${h} 14% 40%)`,
+  "--theme-map": `hsl(${h} 35% 90%)`,
+  "--theme-road": "#ffffff",
+  "--theme-route": `hsl(${h} 75% 32%)`,
+  "--theme-border": `hsl(${h} 25% 82%)`,
+  "--color-map-fade": "rgba(255, 255, 255, 0.4)",
+  "--color-shadow": "rgba(20, 30, 50, 0.14)",
+});
+
+/** True when the colors on screen are light (Light, or the bright version of My colors). */
+export function isLightColors({ mode }: HomeColors, brightMyColors: boolean) {
+  return mode === "day" || (mode === "custom" && brightMyColors);
+}
+
+/** Dark returns nothing, so the app's own dark theme (True black, Amber, Low-blue) applies. */
+export function homeStyle(colors: HomeColors, brightMyColors: boolean): CSSProperties | undefined {
+  if (colors.mode === "night") return undefined;
+  const vars =
+    colors.mode === "day" ? light : brightMyColors ? tintLight(colors.hue) : tintDark(colors.hue);
   return { ...vars, color: "var(--theme-text)" } as CSSProperties;
 }
 
 const options: { id: HomeMode; label: string; detail: string }[] = [
-  { id: "night", label: "Night mode", detail: "Dark, easy on the eyes" },
-  { id: "day", label: "Day mode", detail: "Light, for bright sun" },
-  { id: "custom", label: "My color", detail: "Pick your own tone" },
+  { id: "night", label: "Dark", detail: "Easy on the eyes at night" },
+  { id: "day", label: "Light", detail: "Clear in bright sun" },
+  { id: "custom", label: "My colors", detail: "Your own tone, bright or dark" },
 ];
 
 const presets = [
@@ -78,15 +102,21 @@ const presets = [
 
 export function HomeColorSheet({
   colors,
+  brightMyColors,
+  brightnessLabel,
   onChange,
   onClose,
 }: {
   colors: HomeColors;
+  brightMyColors: boolean;
+  /** How the bright or dark version is chosen, shown under the color picker. */
+  brightnessLabel: string;
   onChange: (colors: HomeColors) => void;
   onClose: () => void;
 }) {
+  const swatch = (hue: number) => (brightMyColors ? `hsl(${hue} 70% 62%)` : `hsl(${hue} 65% 45%)`);
   return (
-    <BottomSheet title="Home colors" onDismiss={onClose}>
+    <BottomSheet title="Colors" onDismiss={onClose}>
       <div className="theme-list">
         {options.map((option) => (
           <button
@@ -97,7 +127,7 @@ export function HomeColorSheet({
           >
             <span
               className={`tone-swatch tone-swatch--${option.id}`}
-              style={option.id === "custom" ? { background: `hsl(${colors.hue} 65% 45%)` } : undefined}
+              style={option.id === "custom" ? { background: swatch(colors.hue) } : undefined}
             />
             <span><strong>{option.label}</strong><small>{option.detail}</small></span>
             <span className="theme-radio">{colors.mode === option.id && <i />}</span>
@@ -112,7 +142,7 @@ export function HomeColorSheet({
                 key={preset.name}
                 aria-label={preset.name}
                 aria-pressed={colors.hue === preset.hue}
-                style={{ background: `hsl(${preset.hue} 65% 45%)` }}
+                style={{ background: swatch(preset.hue) }}
                 onClick={() => onChange({ mode: "custom", hue: preset.hue })}
               />
             ))}
@@ -125,6 +155,7 @@ export function HomeColorSheet({
             aria-label="Color tone"
             onChange={(event) => onChange({ mode: "custom", hue: Number(event.target.value) })}
           />
+          <p className="tone-note">{brightnessLabel}</p>
         </div>
       )}
       <PrimaryButton onClick={onClose}>Done</PrimaryButton>

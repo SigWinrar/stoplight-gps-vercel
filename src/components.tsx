@@ -1,10 +1,10 @@
-import type { FormEvent, ReactNode } from "react";
+import { useRef, type FormEvent, type PointerEvent, type ReactNode } from "react";
 import type { Place, TurnStep } from "./data";
 import { maneuverFromText } from "./geo";
 
-type IconName = "search" | "close" | "pin" | "turn";
+export type IconName = "search" | "close" | "pin" | "turn" | "gear" | "home" | "school" | "star" | "car" | "phone";
 
-function Icon({
+export function Icon({
   name,
   size = 24,
   mirrored = false,
@@ -36,6 +36,40 @@ function Icon({
       <>
         <path d="M5 17h7a5 5 0 0 0 5-5V5" />
         <path d="m13 9 4-4 4 4" />
+      </>
+    ),
+    gear: (
+      <>
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
+      </>
+    ),
+    home: (
+      <>
+        <path d="m4 11 8-7 8 7" />
+        <path d="M6 10v10h12V10" />
+        <path d="M10 20v-5h4v5" />
+      </>
+    ),
+    school: (
+      <>
+        <path d="m3 9 9-5 9 5-9 5Z" />
+        <path d="M7 11.5V16c1.5 1.5 3 2 5 2s3.5-.5 5-2v-4.5" />
+        <path d="M21 9v5" />
+      </>
+    ),
+    star: <path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.4L12 16l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6Z" />,
+    car: (
+      <>
+        <path d="M5 16V11l2-5h10l2 5v5" />
+        <path d="M3 16h18v3H3Z" />
+        <path d="M7 11h10" />
+      </>
+    ),
+    phone: (
+      <>
+        <rect x="7" y="3" width="10" height="18" rx="2" />
+        <path d="M11 18h2" />
       </>
     ),
   };
@@ -303,15 +337,67 @@ export function TripBar({
   );
 }
 
+/**
+ * Press and hold (about half a second) for a second action, like saving a place.
+ * Right-click works too on a computer. A hold doesn't also count as a tap.
+ */
+export function useLongPress(onLongPress: (() => void) | undefined, onClick: () => void) {
+  const timer = useRef<number | null>(null);
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const held = useRef(false);
+  const cancel = () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+    start.current = null;
+  };
+  if (!onLongPress) return { onClick };
+  return {
+    onPointerDown: (event: PointerEvent) => {
+      held.current = false;
+      start.current = { x: event.clientX, y: event.clientY };
+      timer.current = window.setTimeout(() => {
+        held.current = true;
+        timer.current = null;
+        navigator.vibrate?.(15);
+        onLongPress();
+      }, 500);
+    },
+    onPointerMove: (event: PointerEvent) => {
+      // Scrolling the list isn't a hold.
+      if (start.current && Math.hypot(event.clientX - start.current.x, event.clientY - start.current.y) > 10) cancel();
+    },
+    onPointerUp: cancel,
+    onPointerLeave: cancel,
+    onPointerCancel: cancel,
+    onContextMenu: (event: { preventDefault: () => void }) => {
+      event.preventDefault();
+      cancel();
+      held.current = true;
+      onLongPress();
+    },
+    onClick: () => {
+      if (held.current) {
+        held.current = false;
+        return;
+      }
+      onClick();
+    },
+  };
+}
+
 export function ResultRow({
   place,
   onClick,
+  onLongPress,
 }: {
   place: Place;
   onClick: () => void;
+  /** Hold the row to do something else with the place (save it to quick places). */
+  onLongPress?: () => void;
 }) {
+  const press = useLongPress(onLongPress, onClick);
   return (
-    <button className="result-row" onClick={onClick}>
+    <button className="result-row" {...press}>
       <span className="result-icon">
         <Icon name="pin" size={21} />
       </span>
@@ -475,6 +561,65 @@ export function MinimalMap({
         </g>
       </svg>
       <div className="map-fade" />
+    </div>
+  );
+}
+
+/** An on/off switch row for Settings. */
+export function Toggle({
+  label,
+  detail,
+  checked,
+  onChange,
+}: {
+  label: string;
+  detail?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      className="setting-row"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="setting-copy">
+        <strong>{label}</strong>
+        {detail && <small>{detail}</small>}
+      </span>
+      <span className={`toggle ${checked ? "is-on" : ""}`} aria-hidden="true">
+        <i />
+      </span>
+    </button>
+  );
+}
+
+/** A one-of-several choice (segmented control) for Settings. */
+export function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: { id: T; label: string }[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="segmented" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <button
+          key={option.id}
+          role="radio"
+          aria-checked={value === option.id}
+          className={value === option.id ? "is-selected" : ""}
+          onClick={() => onChange(option.id)}
+        >
+          {option.label}
+        </button>
+      ))}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BottomSheet,
   ContextPrompt,
+  Icon,
   PrimaryButton,
   ResultRow,
   SafetyButton,
@@ -12,7 +13,21 @@ import {
   TurnBanner,
 } from "./components";
 import { places, type Place, type TurnStep } from "./data";
-import { HomeColorSheet, homeStyle, useHomeColors } from "./homeColors";
+import { HomeColorSheet, homeStyle, useHomeColors, type HomeColors } from "./homeColors";
+import { CarDisplay, type CarPrompt } from "./CarDisplay";
+import { QuickPlaceRow, SaveQuickSheet } from "./QuickPlaces";
+import { SettingsSheet } from "./SettingsSheet";
+import {
+  FREQUENT_AFTER,
+  samePlace,
+  usePrefersLight,
+  useQuickPlaces,
+  useSettings,
+  useStored,
+  useVisits,
+  type OfflineDownloads,
+  type QuickPlace,
+} from "./prefs";
 import {
   FALLBACK_LABEL,
   FALLBACK_ORIGIN,
@@ -312,12 +327,22 @@ function HomeScreen({
   onSearch,
   onPlace,
   onColors,
+  onSettings,
+  quick,
+  onQuickEdit,
+  showLogo,
+  showSafety,
   loc,
   tone,
 }: {
   onColors: () => void;
+  onSettings: () => void;
   onSearch: () => void;
   onPlace: (place: Place) => void;
+  quick: QuickPlace[];
+  onQuickEdit: (quick: QuickPlace) => void;
+  showLogo: boolean;
+  showSafety: boolean;
   loc: Loc;
   tone: MapTone;
 }) {
@@ -379,19 +404,26 @@ function HomeScreen({
           onHelp={() => setLocationHelp(true)}
         />
       </div>
-      <div className="home-brand">
-        <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
-        <div>
-          <div className="brand-name">StopLight</div>
-          <div className="brand-tagline">Get going. Keep going.</div>
+      {showLogo && (
+        <div className="home-brand">
+          <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
+          <div>
+            <div className="brand-name">StopLight</div>
+            <div className="brand-tagline">Get going. Keep going.</div>
+          </div>
         </div>
-      </div>
-      <button className="colors-button" onClick={onColors} aria-label="Change Home Screen colors">
+      )}
+      <button
+        className={`colors-button ${showSafety ? "" : "is-top"}`}
+        onClick={onColors}
+        aria-label="Change colors"
+      >
         <span aria-hidden="true" />
         Colors
       </button>
       <section className="home-actions" aria-label="Choose a destination">
         <div className="section-label">READY WHEN YOU ARE</div>
+        <QuickPlaceRow quick={quick} onGo={onPlace} onEdit={onQuickEdit} />
         <div className="suggestion-list">
           {chips.map((chip) => (
             <SuggestionChip
@@ -409,9 +441,14 @@ function HomeScreen({
           </svg>
           <span>Where are you going?</span>
         </button>
-        <div className="privacy-note">
-          <span className="privacy-dot" />
-          No account. Your trips stay on this phone.
+        <div className="home-footer">
+          <button className="settings-button" onClick={onSettings} aria-label="Settings">
+            <Icon name="gear" size={22} />
+          </button>
+          <div className="privacy-note">
+            <span className="privacy-dot" />
+            No account. Your trips stay on this phone.
+          </div>
         </div>
       </section>
       {nearbyFor?.nearby && (
@@ -459,10 +496,13 @@ function withDistance(place: Place, origin: LatLng): Place {
 function SearchScreen({
   onBack,
   onPlace,
+  onSave,
   loc,
 }: {
   onBack: () => void;
   onPlace: (place: Place) => void;
+  /** Holding a result saves it as a quick place. */
+  onSave: (place: Place) => void;
   loc: Loc;
 }) {
   const [query, setQuery] = useState("");
@@ -535,7 +575,12 @@ function SearchScreen({
       </div>
       <div className="results-list">
         {shownPlaces.map((place) => (
-          <ResultRow key={place.id} place={place} onClick={() => onPlace(place)} />
+          <ResultRow
+            key={place.id}
+            place={place}
+            onClick={() => onPlace(place)}
+            onLongPress={() => onSave(place)}
+          />
         ))}
         {!shownPlaces.length && searching !== "loading" && (
           <div className="empty-results">
@@ -548,6 +593,9 @@ function SearchScreen({
                   : "Try another name or address."}
             </span>
           </div>
+        )}
+        {shownPlaces.length > 0 && (
+          <div className="search-hint">Tip: hold a place to save it as a quick button.</div>
         )}
         <div className="search-attribution">
           {loc.position ? "Distances from your location" : `Distances from ${FALLBACK_LABEL}`}
@@ -673,7 +721,7 @@ function ThemePicker({
     { id: "low-blue", label: "Low-blue", detail: "Warm and muted" },
   ];
   return (
-    <BottomSheet title="Night theme" onDismiss={onClose}>
+    <BottomSheet title="Dark theme" onDismiss={onClose}>
       <div className="theme-list">
         {options.map((option) => (
           <button
@@ -694,11 +742,15 @@ function ThemePicker({
 
 function SafetyOverlay({
   state,
+  crashDetection,
+  backLabel,
   onCancel,
   onTest,
   onBack,
 }: {
   state: SafetyState;
+  crashDetection: boolean;
+  backLabel: string;
   onCancel: () => void;
   onTest: () => void;
   onBack: () => void;
@@ -717,6 +769,10 @@ function SafetyOverlay({
             </div>
             <button className="emergency-button" onClick={onTest}>Test emergency alert</button>
             <button className="cancel-button" onClick={onCancel}>Cancel</button>
+            <div className={`crash-status ${crashDetection ? "is-on" : ""}`}>
+              <span aria-hidden="true" />
+              Crash detection {crashDetection ? "on" : "off"} (mock) · change in Settings
+            </div>
           </>
         ) : (
           <>
@@ -727,12 +783,53 @@ function SafetyOverlay({
               Test alert sent to your emergency contacts <strong>(mock)</strong>.
               No real message was sent.
             </div>
-            <PrimaryButton onClick={onBack}>Back to navigation</PrimaryButton>
+            <PrimaryButton onClick={onBack}>{backLabel}</PrimaryButton>
           </>
         )}
       </section>
     </div>
   );
+}
+
+/** The banner while a new route is being found. */
+function rerouteBanner(rerouting: RerouteReason, place: Place): TurnStep {
+  return {
+    hazard: rerouting === "closed" ? "Road closed ahead" : undefined,
+    distance:
+      rerouting === "missed"
+        ? "Missed turn"
+        : rerouting === "closed"
+          ? "Construction"
+          : rerouting === "live"
+            ? "Using live GPS"
+            : "Off route",
+    instruction: rerouting === "live" ? "Updating route…" : "Rerouting…",
+    maneuver: "reroute",
+    street:
+      rerouting === "closed"
+        ? `Finding a way around to ${place.name}`
+        : rerouting === "live"
+          ? "Finding the route from your location"
+          : `Finding a new way to ${place.name}`,
+  };
+}
+
+/** What the weak-signal card says, depending on the Offline maps setting. */
+function offlineCopy(signalLost: boolean, offline: OfflineDownloads) {
+  if (offline === "never") {
+    return {
+      title: signalLost ? "Signal lost" : "Weak signal ahead",
+      message: "Offline maps are off in Settings, so directions may pause until the signal returns.",
+    };
+  }
+  return {
+    title: signalLost ? "Signal lost" : "Weak signal ahead",
+    message: signalLost
+      ? "Your route is saved. Keep following the directions."
+      : offline === "wifi"
+        ? "This route was saved on Wi-Fi before you left."
+        : "We saved this route offline.",
+  };
 }
 
 /** The next maneuver and how far away it is. */
@@ -826,7 +923,9 @@ function NavigationScreen({
   onPromptDone,
   onTryTheme,
   onEnd,
+  offline,
 }: {
+  offline: OfflineDownloads;
   onEnd: () => void;
   signalLost: boolean;
   rerouting: RerouteReason | null;
@@ -893,25 +992,7 @@ function NavigationScreen({
       <TurnBanner
         step={
           rerouting
-            ? {
-                hazard: rerouting === "closed" ? "Road closed ahead" : undefined,
-                distance:
-                  rerouting === "missed"
-                    ? "Missed turn"
-                    : rerouting === "closed"
-                      ? "Construction"
-                      : rerouting === "live"
-                        ? "Using live GPS"
-                        : "Off route",
-                instruction: rerouting === "live" ? "Updating route…" : "Rerouting…",
-                maneuver: "reroute",
-                street:
-                  rerouting === "closed"
-                    ? `Finding a way around to ${place.name}`
-                    : rerouting === "live"
-                      ? "Finding the route from your location"
-                      : `Finding a new way to ${place.name}`,
-              }
+            ? rerouteBanner(rerouting, place)
             : nextStep(place, route, traveled, progress, roadWorkStep)
         }
       />
@@ -919,12 +1000,8 @@ function NavigationScreen({
       {prompt === "offline" && (
         <div className="navigation-prompt">
           <ContextPrompt
-            title={signalLost ? "Signal lost" : "Weak signal ahead"}
-            message={
-              signalLost
-                ? "Your route is saved. Keep following the directions."
-                : "We saved this route offline."
-            }
+            title={offlineCopy(signalLost, offline).title}
+            message={offlineCopy(signalLost, offline).message}
             actionLabel="OK"
             onAction={onPromptDone}
             onDismiss={onPromptDone}
@@ -935,7 +1012,7 @@ function NavigationScreen({
         <div className="navigation-prompt">
           <ContextPrompt
             title="Driving at night?"
-            message="Try the Amber night theme to reduce eye strain."
+            message="Try the Amber dark theme to reduce eye strain."
             actionLabel="Try it"
             tone="yellow"
             onAction={onTryTheme}
@@ -1045,15 +1122,29 @@ function ArrivalScreen({
   place,
   route,
   tone,
+  frequent,
   onDone,
 }: {
   place: Place;
   route: Route | null;
   tone: MapTone;
+  /** "You go here often": offer a quick button. */
+  frequent: { visits: number; onAdd: () => void; onDismiss: () => void } | null;
   onDone: () => void;
 }) {
   return (
     <main className="arrival-screen">
+      {frequent && (
+        <div className="arrival-prompt">
+          <ContextPrompt
+            title={`You've been here ${frequent.visits} times`}
+            message={`Add ${place.name} to your quick places for one-tap directions?`}
+            actionLabel="Add"
+            onAction={frequent.onAdd}
+            onDismiss={frequent.onDismiss}
+          />
+        </div>
+      )}
       <div className="arrival-map">
         <RealMap
           mode="fit"
@@ -1088,12 +1179,9 @@ function ArrivalScreen({
 }
 
 /** Which map style matches the current theme (and Home colors on the Home Screen). */
-function mapTone(
-  theme: Theme,
-  home: { mode: "night" | "day" | "custom"; hue: number } | null,
-): MapTone {
-  if (home?.mode === "day") return "day";
-  if (home?.mode === "custom") return { hue: home.hue };
+function mapTone(theme: Theme, home: HomeColors, brightMyColors: boolean): MapTone {
+  if (home.mode === "day") return "day";
+  if (home.mode === "custom") return { hue: home.hue, light: brightMyColors };
   if (theme === "amber") return "amber";
   if (theme === "low-blue") return "low-blue";
   return "night";
@@ -1126,7 +1214,8 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>(startsDriving ? "navigation" : "home");
   const [place, setPlace] = useState<Place>(places.find((item) => item.id === "balboa")!);
   const [previewFrom, setPreviewFrom] = useState<"home" | "search">("home");
-  const [theme, setTheme] = useState<Theme>("true-black");
+  // Remembered on this phone, so the chosen look stays on every screen and after reloads.
+  const [theme, setTheme] = useStored<Theme>("stoplight-theme", "true-black");
   // Simulated drive: how far along the route the car is (meters), and how fast it's going.
   const [simMeters, setSimMeters] = useState(0);
   const simSpeed = useRef(0);
@@ -1135,6 +1224,19 @@ export default function App() {
   const [themeSheet, setThemeSheet] = useState(false);
   const [homeColors, setHomeColors] = useHomeColors();
   const [colorSheet, setColorSheet] = useState(false);
+  const [settings, setSettings] = useSettings();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const systemLight = usePrefersLight();
+  // Bright or dark version of My colors: Auto follows the phone's light/dark appearance.
+  const brightMyColors =
+    settings.colorBrightness === "auto" ? systemLight : settings.colorBrightness === "light";
+  const [quick, setQuick] = useQuickPlaces();
+  const [quickSheet, setQuickSheet] = useState<{ place: Place; existing?: QuickPlace } | null>(null);
+  const visits = useVisits();
+  const [frequent, setFrequent] = useState<Place | null>(null);
+  const [carMode, setCarMode] = useState(
+    () => new URLSearchParams(window.location.search).get("display") === "car",
+  );
   const [safety, setSafety] = useState<SafetyState>("closed");
   // The weak-signal prompt shows up at a random point in each trip.
   // (Flow 3 starts 30% in, so its prompts come later; the rerouting demo has none.)
@@ -1240,7 +1342,8 @@ export default function App() {
     (driveMode === "live" && loc.position !== null && haversine(loc.position, place) < 40) ||
     (driveMode === "sim" && route !== null && route.meters - traveled < 6);
 
-  const tone = mapTone(theme, screen === "home" ? homeColors : null);
+  const tone = mapTone(theme, homeColors, brightMyColors);
+  const colorStyle = homeStyle(homeColors, brightMyColors);
 
   const driving =
     screen === "navigation" &&
@@ -1543,6 +1646,21 @@ export default function App() {
     }
   }, [progress, nearEnd, prompt, screen, reroute, driveMode]);
 
+  const counted = useRef<string | null>(null);
+  useEffect(() => {
+    if (screen !== "arrival") {
+      counted.current = null;
+      return;
+    }
+    if (counted.current === place.id) return;
+    counted.current = place.id;
+    const trips = visits.count(place) + 1;
+    visits.record(place);
+    const alreadyQuick = quick.some((item) => samePlace(item.place, place));
+    setFrequent(trips >= FREQUENT_AFTER && !alreadyQuick && !visits.dismissed(place) ? place : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, place]);
+
   const choosePlace = (nextPlace: Place) => {
     setPlace(nextPlace);
     if (screen !== "preview") setPreviewFrom(screen === "search" ? "search" : "home");
@@ -1576,24 +1694,233 @@ export default function App() {
     setScreen("home");
   };
 
+  const onDriveMode = (mode: DriveMode) => {
+    if (mode === "sim") {
+      // Carry on simulating from wherever you were on the route.
+      setSimMeters(traveled);
+      simSpeed.current = 8;
+    } else {
+      // Live GPS: forget the simulated progress and demo-only events;
+      // the route is checked against your real location below.
+      liveBest.current = 0;
+      liveSynced.current = false;
+      setPlannedMiss(null);
+      setClosure(null);
+      setDemoPaused(false);
+    }
+    setReroute(null);
+    setDriveMode(mode);
+  };
+
+  const onDemoReroute = (reason: "missed" | "closed") => {
+    if (!route || !car) return;
+    if (reason === "missed") {
+      // Drive on to the next turn as normal, then miss it.
+      const step = nextTurnAhead(route, traveled);
+      if (step !== null) planMissedTurn(step);
+    } else {
+      // Construction a little way ahead on the route: stop and find a way around.
+      const closedAt = pointAlong(route, Math.min(traveled + 250, route.meters * 0.95));
+      setClosure(closedAt.pos);
+      setReroute({
+        phase: "fetch",
+        reason,
+        pos: car.pos,
+        bearing: car.bearing,
+        avoid: closedAt.pos,
+        avoidBearing: closedAt.bearing,
+      });
+    }
+  };
+
+  const saveQuick = (next: QuickPlace[]) => {
+    setQuick(next);
+    if (quickSheet && frequent && samePlace(quickSheet.place, frequent)) setFrequent(null);
+    setQuickSheet(null);
+  };
+
+  // Everything that pops up over the app, shared by the phone and the car display.
+  const overlays = (
+    <>
+      {themeSheet && (
+        <ThemePicker
+          theme={theme}
+          onTheme={(nextTheme) => {
+            setTheme(nextTheme);
+            // The dark themes only show in Dark mode, so picking one switches to Dark.
+            setHomeColors((colors) => ({ ...colors, mode: "night" }));
+          }}
+          onClose={() => {
+            setThemeSheet(false);
+            setPrompt(null);
+          }}
+        />
+      )}
+      {colorSheet && (
+        <HomeColorSheet
+          colors={homeColors}
+          brightMyColors={brightMyColors}
+          brightnessLabel={
+            settings.colorBrightness === "auto"
+              ? `Showing the ${brightMyColors ? "bright" : "dark"} version: it follows your phone's light or dark appearance. Change this in Settings.`
+              : `Always the ${brightMyColors ? "bright" : "dark"} version. Change this in Settings.`
+          }
+          onChange={setHomeColors}
+          onClose={() => setColorSheet(false)}
+        />
+      )}
+      {settingsOpen && (
+        <SettingsSheet
+          settings={settings}
+          onChange={setSettings}
+          systemLight={systemLight}
+          inCarMode={carMode}
+          onOpenColors={() => {
+            setSettingsOpen(false);
+            setColorSheet(true);
+          }}
+          onCarMode={() => {
+            setSettingsOpen(false);
+            setCarMode((on) => !on);
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {quickSheet && (
+        <SaveQuickSheet
+          place={quickSheet.place}
+          existing={quickSheet.existing}
+          quick={quick}
+          onSave={saveQuick}
+          onRemove={
+            quickSheet.existing
+              ? () => saveQuick(quick.filter((item) => item !== quickSheet.existing))
+              : undefined
+          }
+          onClose={() => setQuickSheet(null)}
+        />
+      )}
+      {safety !== "closed" && (
+        <SafetyOverlay
+          state={safety}
+          crashDetection={settings.crashDetection}
+          backLabel={screen === "navigation" ? "Back to navigation" : "Done"}
+          onCancel={() => setSafety("closed")}
+          onTest={() => setSafety("sent")}
+          onBack={() => setSafety("closed")}
+        />
+      )}
+    </>
+  );
+
+  const frequentOffer = frequent
+    ? {
+        visits: visits.count(frequent),
+        onAdd: () => setQuickSheet({ place: frequent }),
+        onDismiss: () => {
+          visits.dismiss(frequent);
+          setFrequent(null);
+        },
+      }
+    : null;
+
+  if (carMode) {
+    const totalSeconds = route?.seconds ?? place.minutes * 60;
+    const minutesLeft = Math.max(0, Math.ceil((totalSeconds / 60) * (1 - progress)));
+    const turnAhead = route?.real ? upcoming(route, traveled) : null;
+    const offline = offlineCopy(signalLost, settings.offline);
+    const carPrompt: CarPrompt | null =
+      screen === "navigation" && prompt === "offline"
+        ? { ...offline, actionLabel: "OK", tone: "green", onAction: () => setPrompt(null), onDismiss: () => setPrompt(null) }
+        : screen === "navigation" && prompt === "theme"
+          ? {
+              title: "Driving at night?",
+              message: "Try the Amber dark theme to reduce eye strain.",
+              actionLabel: "Try it",
+              tone: "yellow",
+              onAction: () => setThemeSheet(true),
+              onDismiss: () => setPrompt(null),
+            }
+          : screen === "arrival" && frequentOffer
+            ? {
+                title: `You've been here ${frequentOffer.visits} times`,
+                message: `Add ${place.name} to your quick places?`,
+                actionLabel: "Add",
+                tone: "green",
+                onAction: frequentOffer.onAdd,
+                onDismiss: frequentOffer.onDismiss,
+              }
+            : null;
+    return (
+      <CarDisplay
+        screen={screen}
+        place={place}
+        route={route}
+        detourNote={trip?.detour && route ? "Road work on your usual route · suggested detour" : null}
+        car={car}
+        user={loc.position}
+        step={reroute ? rerouteBanner(reroute.reason, place) : nextStep(place, route, traveled, progress, roadWorkStep)}
+        progress={progress}
+        stats={{
+          arrival: new Date(appNow().getTime() + minutesLeft * 60_000).toLocaleTimeString([], {
+            hour: "numeric",
+            minute: "2-digit",
+          }),
+          minutes: minutesLeft,
+          miles: Math.max(0, toMiles(route?.meters ?? 0) * (1 - progress)),
+        }}
+        speedLimit={speedLimit}
+        closeTurn={
+          !reroute && !!turnAhead && turnAhead.toNext < 180 && !/^(Continue|Start driving)/.test(turnAhead.next.instruction)
+        }
+        hazard={closure}
+        prompt={carPrompt}
+        quick={quick}
+        tone={tone}
+        themeClass={`theme-${theme}`}
+        style={colorStyle}
+        showLogo={settings.showLogo}
+        showSafety={settings.showSafety}
+        now={appNow}
+        overlays={overlays}
+        onPlace={choosePlace}
+        onQuickEdit={(item) => setQuickSheet({ place: item.place, existing: item })}
+        onBack={() => setScreen("home")}
+        onGo={startDrive}
+        onEnd={returnHome}
+        onDone={returnHome}
+        onSafety={() => setSafety("mode")}
+        onSettings={() => setSettingsOpen(true)}
+        onPhoneView={() => setCarMode(false)}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
-      <div
-        className={`phone theme-${theme}`}
-        style={screen === "home" ? homeStyle(homeColors) : undefined}
-      >
+      <div className={`phone theme-${theme}`} style={colorStyle}>
         <StatusBar />
         {screen === "home" && (
           <HomeScreen
             onSearch={() => setScreen("search")}
             onPlace={choosePlace}
             onColors={() => setColorSheet(true)}
+            onSettings={() => setSettingsOpen(true)}
+            quick={quick}
+            onQuickEdit={(item) => setQuickSheet({ place: item.place, existing: item })}
+            showLogo={settings.showLogo}
+            showSafety={settings.showSafety}
             loc={loc}
             tone={tone}
           />
         )}
         {screen === "search" && (
-          <SearchScreen onBack={() => setScreen("home")} onPlace={choosePlace} loc={loc} />
+          <SearchScreen
+            onBack={() => setScreen("home")}
+            onPlace={choosePlace}
+            onSave={(found) => setQuickSheet({ place: found })}
+            loc={loc}
+          />
         )}
         {screen === "preview" && (
           <RoutePreview
@@ -1617,23 +1944,7 @@ export default function App() {
             tone={tone}
             driveMode={driveMode}
             loc={loc}
-            onDriveMode={(mode) => {
-              if (mode === "sim") {
-                // Carry on simulating from wherever you were on the route.
-                setSimMeters(traveled);
-                simSpeed.current = 8;
-              } else {
-                // Live GPS: forget the simulated progress and demo-only events;
-                // the route is checked against your real location below.
-                liveBest.current = 0;
-                liveSynced.current = false;
-                setPlannedMiss(null);
-                setClosure(null);
-                setDemoPaused(false);
-              }
-              setReroute(null);
-              setDriveMode(mode);
-            }}
+            onDriveMode={onDriveMode}
             prompt={prompt}
             signalLost={signalLost}
             rerouting={reroute?.reason ?? null}
@@ -1647,62 +1958,25 @@ export default function App() {
             canMissTurn={nextTurnAhead(route, traveled) !== null}
             demoBusy={plannedMiss !== null}
             onDemoSheet={setDemoPaused}
-            onDemoReroute={(reason) => {
-              if (!route || !car) return;
-              if (reason === "missed") {
-                // Drive on to the next turn as normal, then miss it.
-                const step = nextTurnAhead(route, traveled);
-                if (step !== null) planMissedTurn(step);
-              } else {
-                // Construction a little way ahead on the route: stop and find a way around.
-                const closedAt = pointAlong(route, Math.min(traveled + 250, route.meters * 0.95));
-                setClosure(closedAt.pos);
-                setReroute({
-                  phase: "fetch",
-                  reason,
-                  pos: car.pos,
-                  bearing: car.bearing,
-                  avoid: closedAt.pos,
-                  avoidBearing: closedAt.bearing,
-                });
-              }
-            }}
+            onDemoReroute={onDemoReroute}
             onPromptDone={() => setPrompt(null)}
             onTryTheme={() => setThemeSheet(true)}
             onEnd={returnHome}
+            offline={settings.offline}
           />
         )}
         {screen === "arrival" && (
-          <ArrivalScreen place={place} route={route} tone={tone} onDone={returnHome} />
+          <ArrivalScreen
+            place={place}
+            route={route}
+            tone={tone}
+            frequent={frequentOffer}
+            onDone={returnHome}
+          />
         )}
 
-        <SafetyButton onClick={() => setSafety("mode")} />
-
-        {themeSheet && (
-          <ThemePicker
-            theme={theme}
-            onTheme={(nextTheme) => setTheme(nextTheme)}
-            onClose={() => {
-              setThemeSheet(false);
-              setPrompt(null);
-            }}
-          />
-        )}
-        {colorSheet && (
-          <HomeColorSheet
-            colors={homeColors}
-            onChange={setHomeColors}
-            onClose={() => setColorSheet(false)}
-          />
-        )}
-        {safety !== "closed" && (
-          <SafetyOverlay
-            state={safety}
-            onCancel={() => setSafety("closed")}
-            onTest={() => setSafety("sent")}
-            onBack={() => setSafety("closed")}
-          />
-        )}
+        {settings.showSafety && <SafetyButton onClick={() => setSafety("mode")} />}
+        {overlays}
         <div className="home-indicator" />
       </div>
     </div>
