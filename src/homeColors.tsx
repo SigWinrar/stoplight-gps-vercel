@@ -61,18 +61,19 @@ const tintDark = (h: number) => ({
  * Nothing is plain white: the search bar, cards and buttons all carry the tone.
  */
 const tintLight = (h: number) => ({
-  "--theme-background": `hsl(${h} 45% 93%)`,
-  "--theme-surface": `hsl(${h} 60% 96%)`,
-  "--theme-raised": `hsl(${h} 62% 89%)`,
-  "--theme-text": `hsl(${h} 40% 12%)`,
-  "--theme-text-secondary": `hsl(${h} 22% 28%)`,
-  "--theme-text-muted": `hsl(${h} 14% 40%)`,
-  "--theme-map": `hsl(${h} 35% 88%)`,
-  "--theme-road": `hsl(${h} 50% 97%)`,
-  "--theme-route": `hsl(${h} 75% 30%)`,
-  "--theme-border": `hsl(${h} 32% 78%)`,
-  "--color-map-fade": "rgba(255, 255, 255, 0.4)",
-  "--color-shadow": "rgba(20, 30, 50, 0.14)",
+  "--theme-background": `hsl(${h} 50% 88%)`,
+  "--theme-surface": `hsl(${h} 58% 92%)`,
+  "--theme-raised": `hsl(${h} 62% 84%)`,
+  "--theme-bubble": `hsl(${h} 62% 84%)`,
+  "--theme-text": `hsl(${h} 45% 11%)`,
+  "--theme-text-secondary": `hsl(${h} 25% 25%)`,
+  "--theme-text-muted": `hsl(${h} 18% 33%)`,
+  "--theme-map": `hsl(${h} 38% 85%)`,
+  "--theme-road": `hsl(${h} 55% 94%)`,
+  "--theme-route": `hsl(${h} 75% 28%)`,
+  "--theme-border": `hsl(${h} 38% 64%)`,
+  "--color-map-fade": `hsl(${h} 50% 88% / 0.45)`,
+  "--color-shadow": `hsl(${h} 40% 20% / 0.16)`,
 });
 
 /** True when the colors on screen are light (Light, or the bright version of My colors). */
