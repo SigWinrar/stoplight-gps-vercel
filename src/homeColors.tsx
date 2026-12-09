@@ -56,18 +56,21 @@ const tintDark = (h: number) => ({
   "--theme-border": `hsl(${h} 30% 30%)`,
 });
 
-/** My colors, bright version: pale tinted surfaces with dark text, for sunlight. */
+/**
+ * My colors, bright version: tinted surfaces with dark text, for sunlight.
+ * Nothing is plain white: the search bar, cards and buttons all carry the tone.
+ */
 const tintLight = (h: number) => ({
-  "--theme-background": `hsl(${h} 45% 95%)`,
-  "--theme-surface": `hsl(${h} 50% 99%)`,
-  "--theme-raised": `hsl(${h} 40% 100%)`,
+  "--theme-background": `hsl(${h} 45% 93%)`,
+  "--theme-surface": `hsl(${h} 60% 96%)`,
+  "--theme-raised": `hsl(${h} 62% 89%)`,
   "--theme-text": `hsl(${h} 40% 12%)`,
   "--theme-text-secondary": `hsl(${h} 22% 28%)`,
   "--theme-text-muted": `hsl(${h} 14% 40%)`,
-  "--theme-map": `hsl(${h} 35% 90%)`,
-  "--theme-road": "#ffffff",
-  "--theme-route": `hsl(${h} 75% 32%)`,
-  "--theme-border": `hsl(${h} 25% 82%)`,
+  "--theme-map": `hsl(${h} 35% 88%)`,
+  "--theme-road": `hsl(${h} 50% 97%)`,
+  "--theme-route": `hsl(${h} 75% 30%)`,
+  "--theme-border": `hsl(${h} 32% 78%)`,
   "--color-map-fade": "rgba(255, 255, 255, 0.4)",
   "--color-shadow": "rgba(20, 30, 50, 0.14)",
 });

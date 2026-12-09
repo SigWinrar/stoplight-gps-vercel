@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Place } from "./data";
+import { places, type Place } from "./data";
 
 /**
  * Small preferences saved on this phone (localStorage). Storage can be blocked
@@ -81,12 +81,10 @@ export function usePrefersLight() {
 
 export type QuickPlace = { title: string; color: string; place: Place };
 
+/** Quick place colors are the stoplight's own: green, yellow and red. */
 export const QUICK_COLORS = [
   { name: "Green", value: "#0f9d58" },
   { name: "Yellow", value: "#f4b400" },
-  { name: "Blue", value: "#397be6" },
-  { name: "Purple", value: "#9b51e0" },
-  { name: "Teal", value: "#12a4a0" },
   { name: "Red", value: "#db4437" },
 ];
 
@@ -100,7 +98,7 @@ const samplePlace = (place: Omit<Place, "distance" | "minutes" | "turns">): Plac
   turns: [],
 });
 
-/** Sample Home and School so the quick buttons work right away. Hold one to change it. */
+/** Sample Home, Work and School so the quick buttons work right away. Hold one to change it. */
 export const DEFAULT_QUICK: QuickPlace[] = [
   {
     title: "Home",
@@ -114,9 +112,11 @@ export const DEFAULT_QUICK: QuickPlace[] = [
       lng: -117.1296,
     }),
   },
+  // The same Work place as the Flow 2 commute demo, so its road-work detour still shows.
+  { title: "Work", color: "#f4b400", place: places.find((place) => place.id === "work")! },
   {
     title: "School",
-    color: "#397be6",
+    color: "#db4437",
     place: samplePlace({
       id: "quick-school",
       name: "University of San Diego",
@@ -129,7 +129,8 @@ export const DEFAULT_QUICK: QuickPlace[] = [
 ];
 
 export function useQuickPlaces() {
-  return useStored<QuickPlace[]>("stoplight-quick-places", DEFAULT_QUICK);
+  // v2: stoplight colors and Work (earlier saves used other colors).
+  return useStored<QuickPlace[]>("stoplight-quick-places-v2", DEFAULT_QUICK);
 }
 
 /** Same place? Search results and saved copies can have different ids, so compare position too. */

@@ -7,6 +7,7 @@ function quickIcon(title: string): IconName {
   const t = title.toLowerCase();
   if (t === "home") return "home";
   if (t === "school") return "school";
+  if (t === "work") return "work";
   return "star";
 }
 

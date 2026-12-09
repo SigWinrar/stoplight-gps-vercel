@@ -2,7 +2,7 @@ import { useRef, type FormEvent, type PointerEvent, type ReactNode } from "react
 import type { Place, TurnStep } from "./data";
 import { maneuverFromText } from "./geo";
 
-export type IconName = "search" | "close" | "pin" | "turn" | "gear" | "home" | "school" | "star" | "car" | "phone";
+export type IconName = "search" | "close" | "pin" | "turn" | "gear" | "home" | "school" | "star" | "car" | "phone" | "work";
 
 export function Icon({
   name,
@@ -59,6 +59,13 @@ export function Icon({
       </>
     ),
     star: <path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.4L12 16l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6Z" />,
+    work: (
+      <>
+        <rect x="3.5" y="7.5" width="17" height="12" rx="2" />
+        <path d="M9 7.5V5.5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5.5v2" />
+        <path d="M3.5 12.5h17" />
+      </>
+    ),
     car: (
       <>
         <path d="M5 16V11l2-5h10l2 5v5" />

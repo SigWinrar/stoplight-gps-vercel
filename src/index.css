@@ -3020,3 +3020,34 @@
 .car-display .safety-dialog {
   max-width: 560px;
 }
+
+/* With the logo hidden, the location bubble takes its spot. */
+.location-button.is-raised {
+  top: 84px;
+}
+
+/* Quick places sit where the suggestion chips were: big enough to hit without looking. */
+.quick-row--phone {
+  margin: var(--space-3) var(--space-0) var(--space-5);
+}
+
+.quick-place--phone {
+  min-height: 52px;
+  padding-right: var(--space-5);
+  font-size: var(--font-size-body);
+}
+
+.quick-place--phone .quick-place-icon {
+  width: 40px;
+  height: 40px;
+}
+
+.quick-colors {
+  justify-content: flex-start;
+  gap: var(--space-4);
+}
+
+.quick-colors button {
+  width: 52px;
+  height: 52px;
+}

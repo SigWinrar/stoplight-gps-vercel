@@ -19,7 +19,7 @@ Each drive is a 60-second simulation of the real trip. Safety Mode is a mock tes
 
 ## Settings, quick places and car display
 
-- **Quick places:** Home and School buttons sit on the Home Screen (samples to start). Tap one for directions; hold it to rename, recolor or remove it. In Search, hold any result to save it as a quick place with a title (Home, Work, School, Gym or your own) and a color. After three trips to the same place, StopLight offers to add it on arrival.
+- **Quick places:** Home (green), Work (yellow) and School (red) buttons sit on the Home Screen just above the search bar (samples to start). Tap one for directions; hold it to rename, recolor or remove it. In Search, hold any result to save it as a quick place with a title (Home, Work, School, Gym or your own) and a stoplight color. After three trips to the same place, StopLight offers to add it on arrival.
 - **Colors:** Dark, Light or My colors, kept on every screen and after reloads. My colors has a bright and a dark version. Settings picks Auto (follows the phone's light or dark appearance, which phones can switch at sunset; browsers can't read screen brightness), Light or Dark.
 - **Settings** (gear, bottom left of the Home Screen): Colors, My colors brightness, show/hide the StopLight logo, car display mode, show/hide the Safety button, crash detection (mock), offline map downloads (Wi-Fi only, Wi-Fi and cellular, or never), and credits for the map, search and routing services.
 - **Car display:** Settings > Car display mode, or add `?display=car` to the URL. A 1280 x 720 infotainment layout with everything you touch on the driver's side, large targets, the full turn banner and trip bar, and Safety at the top of the driver's panel. Typing is offered only while parked.
