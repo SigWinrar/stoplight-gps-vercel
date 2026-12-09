@@ -33,7 +33,7 @@ import {
   type LocationStatus,
   type Route,
 } from "./geo";
-import { RealMap, type MapTone } from "./RealMap";
+import { RealMap, type MapPlace, type MapTone } from "./RealMap";
 
 type Screen = "home" | "search" | "preview" | "navigation" | "arrival";
 type Theme = "true-black" | "amber" | "low-blue";
@@ -371,6 +371,7 @@ function HomeScreen({
           user={loc.position}
           label="Map around your location. Drag to move, pinch to zoom."
           recenterTop={196}
+          onPlaceTap={(tapped) => onPlace(placeFromMap(tapped))}
         />
         <LocationButton
           status={loc.status}
@@ -432,6 +433,22 @@ function HomeScreen({
       {locationHelp && <LocationHelp onClose={() => setLocationHelp(false)} />}
     </main>
   );
+}
+
+/** A place tapped on the map, as a destination. */
+function placeFromMap(tapped: MapPlace): Place {
+  const kind = tapped.kind.replace(/_/g, " ");
+  return {
+    id: tapped.id,
+    name: tapped.name,
+    address: kind.charAt(0).toUpperCase() + kind.slice(1),
+    category: kind,
+    lat: tapped.lat,
+    lng: tapped.lng,
+    distance: "",
+    minutes: 0,
+    turns: [],
+  };
 }
 
 /** A saved or searched place, with its distance from where you are. */
@@ -549,7 +566,9 @@ function RoutePreview({
   backLabel,
   onBack,
   onGo,
+  onPlace,
 }: {
+  onPlace: (place: Place) => void;
   place: Place;
   trip: Trip | null;
   loc: Loc;
@@ -576,6 +595,7 @@ function RoutePreview({
           padTop={130}
           padBottom={40}
           label={`Map showing route to ${place.name}`}
+          onPlaceTap={(tapped) => onPlace(placeFromMap(tapped))}
         />
       </div>
       <div className="preview-heading">
@@ -1525,7 +1545,7 @@ export default function App() {
 
   const choosePlace = (nextPlace: Place) => {
     setPlace(nextPlace);
-    setPreviewFrom(screen === "search" ? "search" : "home");
+    if (screen !== "preview") setPreviewFrom(screen === "search" ? "search" : "home");
     setScreen("preview");
   };
 
@@ -1584,6 +1604,7 @@ export default function App() {
             backLabel={previewFrom === "home" ? "Back to Home" : "Back to Search"}
             onBack={() => setScreen(previewFrom)}
             onGo={startDrive}
+            onPlace={choosePlace}
           />
         )}
         {screen === "navigation" && (

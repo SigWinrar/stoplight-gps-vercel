@@ -38,7 +38,12 @@ type Props = {
   recenterTop?: number;
   /** While driving: a turn is coming up, so move the camera in closer. */
   closeTurn?: boolean;
+  /** Tapping a place icon on the map (not while driving). */
+  onPlaceTap?: (place: MapPlace) => void;
 };
+
+/** A place tapped on the map. */
+export type MapPlace = { id: string; name: string; kind: string; lat: number; lng: number };
 
 /**
  * Free CARTO basemaps key (carto.com/basemaps/apikey) for the Dark Matter
@@ -210,6 +215,7 @@ export function RealMap({
   label,
   recenterTop = 140,
   closeTurn = false,
+  onPlaceTap,
 }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
@@ -236,8 +242,8 @@ export function RealMap({
   const styleUrl = STYLES[provider][light ? "day" : "night"];
 
   // Latest props, for code that runs later (after a style finishes loading).
-  const latest = useRef({ route, otherRoute, light, mode });
-  latest.current = { route, otherRoute, light, mode };
+  const latest = useRef({ route, otherRoute, light, mode, onPlaceTap });
+  latest.current = { route, otherRoute, light, mode, onPlaceTap };
 
   /** Draws the route line under the street names, and adds 3D buildings. */
   const drawOverlays = () => {
@@ -494,6 +500,36 @@ export function RealMap({
     map.current = m;
 
     m.on("dragstart", () => setPaused(true));
+
+    // Place icons are tappable (a little extra room around them for fingers).
+    const placeAt = (point: maplibregl.Point) => {
+      if (latest.current.mode === "follow" || !latest.current.onPlaceTap) return null;
+      const box: [maplibregl.PointLike, maplibregl.PointLike] = [
+        [point.x - 12, point.y - 12],
+        [point.x + 12, point.y + 12],
+      ];
+      return (
+        m
+          .queryRenderedFeatures(box)
+          .find((feature) => feature.sourceLayer === "poi" && feature.properties?.name) ?? null
+      );
+    };
+    m.on("click", (event) => {
+      const feature = placeAt(event.point);
+      if (!feature || feature.geometry.type !== "Point") return;
+      const [lng, lat] = feature.geometry.coordinates as [number, number];
+      const props = feature.properties ?? {};
+      latest.current.onPlaceTap?.({
+        id: `map-${feature.id ?? `${lat.toFixed(5)},${lng.toFixed(5)}`}`,
+        name: String(props["name:en"] ?? props.name_en ?? props.name),
+        kind: String(props.subclass ?? props.class ?? "place"),
+        lat,
+        lng,
+      });
+    });
+    m.on("mousemove", (event) => {
+      m.getCanvas().style.cursor = placeAt(event.point) ? "pointer" : "";
+    });
     // Keep the map credits folded behind the (i) button so they don't cover buttons.
     m.once("load", () => {
       holder.current
